@@ -11,6 +11,7 @@
 
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDebug>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -99,6 +100,37 @@ int setEnabled(const QStringList& prefixes, bool enabled)
     return moved;
 }
 
+/// QSaveFile writes next to the target as "<file>.XXXXXX". A commit that fails
+/// because the game still holds the file open left those behind, and twelve
+/// stale options.txt.XXXXXX piled up in one game folder. Removing them first
+/// keeps the folder clean and is safe: nothing else uses that name.
+void removeStaleTemps(const QString& path)
+{
+    const QFileInfo info(path);
+    const QDir dir = info.absoluteDir();
+    const QString pattern = info.fileName() + QStringLiteral(".??????");
+    for (const QString& name : dir.entryList({ pattern }, QDir::Files))
+        QFile::remove(dir.filePath(name));
+}
+
+bool writeLines(const QString& path, const QStringList& lines)
+{
+    removeStaleTemps(path);
+
+    QSaveFile out(path);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        qWarning().noquote() << QStringLiteral("BerryTrip: не удалось открыть %1: %2").arg(path, out.errorString());
+        return false;
+    }
+    const QByteArray data = lines.join(QLatin1Char('\n')).toUtf8();
+    if (out.write(data) != data.size() || !out.commit()) {
+        qWarning().noquote() << QStringLiteral("BerryTrip: не удалось записать %1: %2").arg(path, out.errorString());
+        out.cancelWriting();
+        return false;
+    }
+    return true;
+}
+
 void deleteIfEmpty(const QString& path)
 {
     QDir dir(path);
@@ -106,12 +138,12 @@ void deleteIfEmpty(const QString& path)
         dir.removeRecursively();
 }
 
-void applyPacks(bool enabled)
+bool applyPacks(bool enabled)
 {
     const QString path = QDir(gameDir()).filePath(QStringLiteral("options.txt"));
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-        return;
+        return false;
 
     QStringList lines = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'));
     file.close();
@@ -122,7 +154,7 @@ void applyPacks(bool enabled)
             packsIndex = i;
     }
     if (packsIndex < 0)
-        return;
+        return false;
 
     if (enabled) {
         QSettings settings(settingsPath(), QSettings::IniFormat);
@@ -138,19 +170,15 @@ void applyPacks(bool enabled)
         lines[packsIndex] = QStringLiteral("resourcePacks:[]");
     }
 
-    QSaveFile out(path);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Text))
-        return;
-    out.write(lines.join(QLatin1Char('\n')).toUtf8());
-    out.commit();
+    return writeLines(path, lines);
 }
 
-void applyShaders(bool enabled)
+bool applyShaders(bool enabled)
 {
     const QString path = QDir(gameDir()).filePath(QStringLiteral("config/iris.properties"));
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-        return;
+        return false;
 
     QStringList lines = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'));
     file.close();
@@ -165,11 +193,7 @@ void applyShaders(bool enabled)
     if (!found)
         lines.append(QStringLiteral("enableShaders=") + (enabled ? QStringLiteral("true") : QStringLiteral("false")));
 
-    QSaveFile out(path);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Text))
-        return;
-    out.write(lines.join(QLatin1Char('\n')).toUtf8());
-    out.commit();
+    return writeLines(path, lines);
 }
 
 /// DH names LOD folders after the server; Cyrillic names make paths longer than
@@ -183,11 +207,7 @@ void applyDistantHorizons()
         QDir().mkpath(configDir);
         QFile bundled(QStringLiteral(":/berry/DistantHorizons.toml"));
         if (bundled.open(QIODevice::ReadOnly)) {
-            QSaveFile out(configPath);
-            if (out.open(QIODevice::WriteOnly)) {
-                out.write(bundled.readAll());
-                out.commit();
-            }
+            writeLines(configPath, QString::fromUtf8(bundled.readAll()).split(QLatin1Char('\n')));
         }
     }
 
@@ -208,13 +228,8 @@ void applyDistantHorizons()
             line = line.left(equals + 1) + QStringLiteral(" \"IP_ONLY\"");
             changed = true;
         }
-        if (changed) {
-            QSaveFile out(configPath);
-            if (out.open(QIODevice::WriteOnly | QIODevice::Text)) {
-                out.write(lines.join(QLatin1Char('\n')).toUtf8());
-                out.commit();
-            }
-        }
+        if (changed)
+            writeLines(configPath, lines);
     }
 
     const QString root = QDir(gameDir()).filePath(QStringLiteral("Distant_Horizons_server_data"));
@@ -360,24 +375,26 @@ void Tweaks::applyAll()
     // player made in game, which looked like settings being reset.
     QSettings settings(settingsPath(), QSettings::IniFormat);
     const auto applyIfChanged = [&](const QString& key, bool value, const QString& probeFile,
-                                    const std::function<void(bool)>& apply) {
+                                    const std::function<bool(bool)>& apply) {
         const QString appliedKey = QStringLiteral("tweaks/%1_applied").arg(key);
-        if (!settings.contains(appliedKey)) {
+        const bool known = settings.contains(appliedKey);
+        if (known && settings.value(appliedKey).toBool() == value)
+            return;
+        if (!known && QFileInfo::exists(QDir(gameDir()).filePath(probeFile))) {
             // Existing install: record the state, but do not touch the files.
-            if (!QFileInfo::exists(QDir(gameDir()).filePath(probeFile)))
-                apply(value);
             settings.setValue(appliedKey, value);
             return;
         }
-        if (settings.value(appliedKey).toBool() != value) {
-            apply(value);
+        // A file the game still holds open cannot be rewritten. Remembering the
+        // choice anyway silently lost the toggle, so record it only once the
+        // write went through and let the next launch try again.
+        if (apply(value))
             settings.setValue(appliedKey, value);
-        }
     };
     applyIfChanged(QStringLiteral("packs"), packsEnabled(), QStringLiteral("options.txt"),
-                   [](bool value) { applyPacks(value); });
+                   [](bool value) { return applyPacks(value); });
     applyIfChanged(QStringLiteral("shaders"), shadersEnabled(), QStringLiteral("config/iris.properties"),
-                   [](bool value) { applyShaders(value); });
+                   [](bool value) { return applyShaders(value); });
     applyDistantHorizons();
     deleteIfEmpty(offDir());
 }

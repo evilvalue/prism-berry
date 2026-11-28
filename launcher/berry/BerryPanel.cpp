@@ -2176,6 +2176,8 @@ QWidget* Panel::buildSettings()
     auto* autoJava = button(tr("Авто"), javaCard, Button::Ghost);
     autoJava->setFixedHeight(34);
     connect(autoJava, &QPushButton::clicked, this, [this] {
+        if (!m_instance || !m_settingsStatus)
+            return;
         m_javaPath->clear();
         m_instance->settings()->set(QStringLiteral("OverrideJavaLocation"), false);
         m_settingsStatus->setText(tr("Java выбирается автоматически."));
@@ -2573,6 +2575,8 @@ void Panel::startSync()
     }
 
     m_syncFinished = false;
+    // notice() paints the label orange; a fresh attempt is a normal status.
+    m_status->setStyleSheet(QString());
     refreshLaunch();
 
     if (!m_sync) {
@@ -2596,13 +2600,15 @@ void Panel::startSync()
                 return;
             }
 
-            // Moving optional mods and rewriting configs can touch a lot of
-            // files; do it after the window has painted the completed sync.
+            // Moving optional mods and rewriting configs touches files, but it
+            // also reads QSettings and the instance list, which belong to the
+            // GUI thread. Queue it there so it runs after the window painted
+            // the completed sync instead of from a worker thread.
             m_status->setText(tr("Применяю настройки…"));
-            auto* apply = new QFutureWatcher<void>(this);
-            connect(apply, &QFutureWatcher<void>::finished, this, [this, apply] {
-                apply->deleteLater();
+            QTimer::singleShot(0, this, [this] {
+                Tweaks::applyAll();
                 m_syncFinished = true;
+                m_status->setStyleSheet(QString());
                 m_status->setText(tr("Сборка готова"));
                 refreshLaunch();
                 refreshDiagnostics();
@@ -2610,7 +2616,6 @@ void Panel::startSync()
                 if (m_autoInstallPending && m_updateReady)
                     tryAutoInstall();
             });
-            apply->setFuture(QtConcurrent::run([] { Tweaks::applyAll(); }));
         });
     }
 

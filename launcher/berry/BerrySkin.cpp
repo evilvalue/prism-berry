@@ -108,6 +108,8 @@ QString findHashInDirs(const QString& wanted, bool cape, QString* found)
     QStringList dirs{ cape ? Skins::libraryCapes() : Skins::librarySkins(),
                       cape ? Skins::instanceCapes() : Skins::instanceSkins() };
     for (const QString& dir : dirs) {
+        if (dir.isEmpty())
+            continue;
         QDirIterator it(dir, QDir::Files);
         while (it.hasNext()) {
             const QString path = it.next();
@@ -136,6 +138,8 @@ QString newestInDirs(bool cape)
     QString best;
     QDateTime bestTime;
     for (const QString& dir : dirs) {
+        if (dir.isEmpty())
+            continue;
         QDirIterator it(dir, QDir::Files);
         while (it.hasNext()) {
             const QString path = it.next();
@@ -174,19 +178,24 @@ QString Skins::libraryCapes()
     return libraryDir() + QStringLiteral("/capes");
 }
 
+// An empty game root would turn every path below into an absolute one at the
+// drive root ("/quickskin/..."), so report "no path" instead of a wrong one.
 QString Skins::instanceSkins()
 {
-    return QDir::cleanPath(Config::gameRoot() + QStringLiteral("/quickskin/uploads/skins"));
+    const QString root = Config::gameRoot();
+    return root.isEmpty() ? QString() : QDir::cleanPath(root + QStringLiteral("/quickskin/uploads/skins"));
 }
 
 QString Skins::instanceCapes()
 {
-    return QDir::cleanPath(Config::gameRoot() + QStringLiteral("/quickskin/uploads/capes"));
+    const QString root = Config::gameRoot();
+    return root.isEmpty() ? QString() : QDir::cleanPath(root + QStringLiteral("/quickskin/uploads/capes"));
 }
 
 QString Skins::clientConfig()
 {
-    return QDir::cleanPath(Config::gameRoot() + QStringLiteral("/config/quickskin-client.json"));
+    const QString root = Config::gameRoot();
+    return root.isEmpty() ? QString() : QDir::cleanPath(root + QStringLiteral("/config/quickskin-client.json"));
 }
 
 QString Skins::preferencesFile()
@@ -196,6 +205,8 @@ QString Skins::preferencesFile()
 
 QString Skins::availability()
 {
+    if (Config::gameRoot().isEmpty())
+        return QStringLiteral("Папка игры ещё не найдена — обнови сборку.");
     const QString mods = Config::gameRoot() + QStringLiteral("/mods");
     if (!QDir(mods).exists())
         return QStringLiteral("Папка модов ещё не создана — обнови сборку.");
@@ -261,6 +272,10 @@ QString Skins::copyInto(const QString& source, bool cape, QString* error)
     QDir library(libraryDir());
     const QString dir = library.exists() ? (cape ? libraryCapes() : librarySkins())
                                          : (cape ? instanceCapes() : instanceSkins());
+    if (dir.isEmpty()) {
+        *error = QStringLiteral("папка игры не найдена");
+        return {};
+    }
     if (!QDir().mkpath(dir)) {
         *error = QStringLiteral("не удалось создать папку Quick Skin: %1").arg(dir);
         return {};
@@ -298,6 +313,8 @@ QString Skins::copyInto(const QString& source, bool cape, QString* error)
 void Skins::editConfig(const std::function<void(QJsonObject&)>& edit)
 {
     const QString path = clientConfig();
+    if (path.isEmpty())
+        return;
     QJsonObject json = readJson(path);
     QDir().mkpath(QFileInfo(path).absolutePath());
     if (QFileInfo::exists(path))

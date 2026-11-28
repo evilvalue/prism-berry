@@ -24,12 +24,8 @@ constexpr auto InstanceId = "BerryTrip";
 constexpr auto ServerHost = "135.181.126.167";
 constexpr quint16 ServerPort = 25737;
 constexpr auto PackBaseUrl = "https://evilvalue.github.io/berry/";
-// The mod serving this API runs inside the game server, which has no shell to
-// terminate TLS itself, so the launcher talks HTTPS to a small relay instead.
-// The plain-HTTP origin stays as a last-resort fallback.
-// The mod now serves HTTPS itself: the server cannot host a proxy, so it
-// terminates TLS on its own port. The certificate is self-signed, so the
-// launcher trusts exactly this one and nothing else.
+// The mod serves HTTPS itself on its own port. The certificate is self-signed,
+// so the launcher trusts exactly this one and nothing else.
 constexpr auto AuthApiTlsUrl = "https://135.181.126.167:25712";
 constexpr auto AuthApiPinnedPem = R"CERT(-----BEGIN CERTIFICATE-----
 MIIDSzCCAjOgAwIBAgIUUlW2AonVnX1RTHt9b4FJY7bE/T4wDQYJKoZIhvcNAQEL

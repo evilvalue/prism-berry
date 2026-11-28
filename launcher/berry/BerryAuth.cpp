@@ -361,11 +361,14 @@ bool TelegramAuth::openTelegramLink(const QString& link)
 void TelegramAuth::logout()
 {
     const QString path = tokenFilePath();
-    if (!path.isEmpty())
+    if (!path.isEmpty()) {
         QFile::remove(path);
-    const QString legacy = QFileInfo(path).dir().filePath(QStringLiteral("berryauth-link.json"));
-    if (QFile::exists(legacy))
-        QFile::remove(legacy);
+        // An older build left its link file next to the token; never resolve
+        // that name against the working directory when the path is unknown.
+        const QString legacy = QFileInfo(path).dir().filePath(QStringLiteral("berryauth-link.json"));
+        if (QFile::exists(legacy))
+            QFile::remove(legacy);
+    }
 
     clearPending();
     QSettings store(settingsPath(), QSettings::IniFormat);

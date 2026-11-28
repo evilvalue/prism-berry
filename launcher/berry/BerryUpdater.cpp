@@ -292,7 +292,7 @@ bool Updater::install(QString* error)
                              .toString();
     if (installDir.isEmpty()) {
         // The old build wrote the shared PrismLauncher key; accept it too.
-        installDir = QSettings(QStringLiteral("HKEY_CURRENT_USER\Software\PrismLauncher"),
+        installDir = QSettings(QStringLiteral("HKEY_CURRENT_USER\\Software\\PrismLauncher"),
                          QSettings::NativeFormat)
                          .value(QStringLiteral("InstallDir"))
                          .toString();
