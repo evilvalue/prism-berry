@@ -12,93 +12,106 @@
 #include <QColor>
 #include <QFont>
 #include <QIcon>
-#include <QPixmap>
 #include <QString>
-#include <QStringList>
 
 class QPainter;
+class QRectF;
 class QWidget;
 
 namespace berry {
 
-/// Pixel-art design system.
+/// Design system of the launcher.
 ///
-/// Rules the whole launcher follows: an integer pixel grid, no antialiasing,
-/// no rounded corners and no blurred shadows; 2px hard borders with a 1px
-/// light edge on the top/left and a 1px dark edge on the bottom/right; a
-/// limited palette of flat colours (a three-step ramp per hue); 4px spacing.
+/// The launcher is a dark desktop app, not a game menu: one typeface with a
+/// clear hierarchy, 8/10 px rounded surfaces, 1 px hairline borders, a single
+/// accent colour and line icons drawn as vectors at any size. Nothing is
+/// scaled from a pixel grid, so text stays sharp on every display.
 namespace theme {
 
-// ---------------------------------------------------------------- palette
-inline const QColor Ink{ 0x05, 0x07, 0x0A };         // outer pixel outline
-inline const QColor Bg{ 0x0A, 0x0D, 0x12 };          // window background
-inline const QColor BgDeep{ 0x07, 0x09, 0x0D };      // holes, inputs
-inline const QColor BgDot{ 0x0C, 0x10, 0x16 };       // background dither
-inline const QColor Surface{ 0x15, 0x1A, 0x22 };     // cards
-inline const QColor SurfaceLo{ 0x10, 0x14, 0x1B };   // sunken strips
-inline const QColor SurfaceHi{ 0x1D, 0x24, 0x30 };   // hover / raised
-inline const QColor Line{ 0x36, 0x40, 0x52 };        // normal border
-inline const QColor LineSoft{ 0x22, 0x2A, 0x37 };    // inner separators
+// ------------------------------------------------------------------ colours
+inline const QColor Window{ 0x0B, 0x0E, 0x14 };    // window background
+inline const QColor Sidebar{ 0x0E, 0x12, 0x19 };   // navigation column
+inline const QColor Topbar{ 0x0B, 0x0E, 0x14 };    // title strip
+inline const QColor Card{ 0x13, 0x19, 0x23 };      // surfaces
+inline const QColor CardHi{ 0x18, 0x20, 0x2C };    // hover / raised
+inline const QColor Input{ 0x0D, 0x12, 0x1A };     // fields, lists, holes
+inline const QColor Line{ 0x1E, 0x26, 0x33 };      // hairline borders
+inline const QColor LineStrong{ 0x2C, 0x37, 0x47 };  // hover borders
 
-inline const QColor Fg{ 0xF2, 0xF5, 0xFA };
-inline const QColor Muted{ 0x9E, 0xA9, 0xBC };
-inline const QColor Dim{ 0x70, 0x7C, 0x90 };
+inline const QColor Text{ 0xEE, 0xF2, 0xF9 };
+inline const QColor Muted{ 0x9B, 0xA7, 0xB9 };
+inline const QColor Dim{ 0x6C, 0x78, 0x8A };
 
-inline const QColor Accent{ 0xFF, 0x4F, 0x79 };      // berry pink
-inline const QColor AccentHi{ 0xFF, 0x9D, 0xB4 };    // top/left highlight
-inline const QColor AccentDeep{ 0xB3, 0x25, 0x46 };  // border / pressed
-inline const QColor AccentDark{ 0x6E, 0x14, 0x30 };  // bottom/right shadow
+inline const QColor Accent{ 0xFF, 0x5C, 0x8A };     // berry
+inline const QColor AccentHi{ 0xFF, 0x84, 0xA9 };   // hover
+inline const QColor AccentDeep{ 0xD8, 0x43, 0x6C }; // pressed
+inline const QColor OnAccent{ 0x1C, 0x08, 0x10 };   // text on accent
 
-inline const QColor Ok{ 0x52, 0xE3, 0x9C };
-inline const QColor OkDeep{ 0x1E, 0x6B, 0x4B };
-inline const QColor Warn{ 0xFF, 0xC2, 0x4B };
-inline const QColor WarnDeep{ 0x6E, 0x53, 0x20 };
-inline const QColor Err{ 0xFF, 0x6B, 0x6B };
-inline const QColor ErrDeep{ 0x6E, 0x24, 0x24 };
-inline const QColor Violet{ 0xA9, 0x8B, 0xFF };
-inline const QColor Telegram{ 0x45, 0xB6, 0xE8 };
-inline const QColor OnAccent{ 0x14, 0x07, 0x0C };
+inline const QColor Ok{ 0x4A, 0xDE, 0x9B };
+inline const QColor Warn{ 0xF5, 0xC1, 0x5A };
+inline const QColor Err{ 0xFF, 0x6F, 0x7F };
+inline const QColor Telegram{ 0x4F, 0xB8, 0xEC };
 
-/// Registers the bundled Minecraft Rus pixel font; safe to call more than once.
+/// Corner radii used by every rounded surface.
+inline constexpr int Radius = 10;
+inline constexpr int RadiusSmall = 8;
+
+// -------------------------------------------------------------------- icons
+/// Line icons, authored on a 24x24 grid and stroked with round caps, so they
+/// stay crisp at 16 px and at 32 px without a bitmap per size.
+enum class Icon {
+    Home,
+    User,
+    Shirt,
+    Sliders,
+    Pulse,
+    Info,
+    Play,
+    Download,
+    Refresh,
+    Folder,
+    Copy,
+    Check,
+    Plus,
+    Minus,
+    Trash,
+    Logout,
+    External,
+    Globe,
+    Server,
+    Warn,
+    Clock,
+    Telegram,
+    Shield,
+    Key,
+    Chevron,
+    Close,
+    Maximize,
+    Restore,
+    Minimize,
+};
+
 void init();
 
+/// The UI typeface: the first installed sans-serif that covers Cyrillic.
 QString family();
-QFont regular(int pixelSize);
-QFont semiBold(int pixelSize);
-QFont spaced(int pixelSize, qreal spacing, bool bold = false);
+QFont ui(int pixelSize, int weight = QFont::Normal);
 
-/// Draws a `#`-glyph on an integer pixel grid with a 1px dark outline.
-QPixmap pixelPixmap(const QStringList& glyph, const QColor& color, int scale = 1);
-/// Draws a glyph whose characters map to a palette (see PixelPalette).
-QPixmap pixelArt(const QStringList& rows, const QColor& body, int scale = 1);
-/// The same glyph as a crisp icon with 1x/2x/3x variants for scaled displays.
-QIcon pixelIcon(const QStringList& glyph, const QColor& color);
+QColor mix(const QColor& a, const QColor& b, int percent);
+QString elide(const QString& text, const QFont& font, int maxWidth);
 
-/// Telegram's paper plane as a vector: at 18 px the old 16x16 pixel glyph read
-/// as a diagonal blob, and no pixel pattern this small shows a plane clearly.
+void paintIcon(QPainter& painter, Icon icon, const QRectF& area, const QColor& color, qreal stroke = 1.7);
+QIcon icon(Icon icon, const QColor& color);
+
+/// Telegram's paper plane; kept separate because it reads as a filled mark.
 void paintTelegram(QPainter& painter, const QRectF& area, const QColor& color);
 
-/// Channel/ramp helper: mixes two colours on whole RGB steps.
-QColor mix(const QColor& a, const QColor& b, int percent);
-
-/// Draws a pixel bevel: 2px border, light top/left edge, dark bottom/right.
-void bevel(QPainter& painter, const QRect& rect, const QColor& fill, const QColor& border, const QColor& highlight,
-           const QColor& shadow);
-/// Draws a sunken 1px-inset hole used by inputs, progress bars and lists.
-void inset(QPainter& painter, const QRect& rect, const QColor& fill, const QColor& border);
-
-/// Applies the pixel look to the panel and everything inside it.
+/// Styles the launcher's plain Qt widgets (fields, lists, menus, scrollbars).
 void apply(QWidget* root);
-
-/// Applies the same pixel look to the whole application (dialogs, menus,
-/// Prism leftovers). Call once from the application entry point.
+/// The same for the application-wide chrome: dialogs, menus, Prism leftovers.
 void applyApplication();
 
-/// True reference to the bundled old BerryTrip icon.
 QIcon appIcon();
-
-/// Elides text to fit pixelSize with Minecraft Rus (wide metrics).
-QString elide(const QString& text, int pixelSize, qreal spacing, int maxWidth);
 
 }  // namespace theme
 }  // namespace berry

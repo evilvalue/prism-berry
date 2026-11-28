@@ -37,8 +37,7 @@ class Updater;
 class Skin3D;
 class TelegramAuth;
 
-/// BerryUp's five screens rebuilt on Qt with the pixel theme:
-/// Home, Account, Settings, Diagnostics and About.
+/// BerryTrip's six screens: Home, Account, Skins, Settings, Diagnostics, About.
 class Panel : public QWidget {
     Q_OBJECT
 
@@ -47,6 +46,10 @@ class Panel : public QWidget {
 
     /// Shows a short message in the panel instead of opening a Prism dialog.
     void notice(const QString& text);
+
+    /// Development helper: renders every page to <dir>/page-N.png. Only used
+    /// when BERRY_UI_SHOT is set, so the UI can be reviewed without a display.
+    void capturePages(const QString& dir);
 
    protected:
     void paintEvent(QPaintEvent* event) override;
@@ -97,6 +100,7 @@ class Panel : public QWidget {
     QButtonGroup* m_nav = nullptr;
     bool m_syncFinished = false;
     bool m_loading = false;
+    bool m_shot = false;
     QString m_statusBase;
     int m_busyFrame = 0;
 
@@ -105,6 +109,7 @@ class Panel : public QWidget {
     QLabel* m_players = nullptr;
     QLabel* m_pingLabel = nullptr;
     QLabel* m_homeAccount = nullptr;
+    QLabel* m_homeAccountNote = nullptr;
     QProgressBar* m_progress = nullptr;
     QLabel* m_status = nullptr;
     QPushButton* m_play = nullptr;
@@ -138,6 +143,9 @@ class Panel : public QWidget {
     QPushButton* m_modelClassic = nullptr;
     QPushButton* m_modelSlim = nullptr;
     QString m_pickedSkin;
+
+    QLabel* m_navAccountName = nullptr;
+    QLabel* m_navAccountState = nullptr;
 
     QVector<QLabel*> m_diagValues;
     QLabel* m_diagStatus = nullptr;
