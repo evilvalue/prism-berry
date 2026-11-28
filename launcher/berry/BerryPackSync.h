@@ -63,6 +63,14 @@ class PackSync : public QObject {
         int retries = 0;
     };
 
+    /// What the pack installed last time. The hash format travels with the
+    /// hash: a file the current manifest no longer lists has no other way to
+    /// be verified before it is deleted.
+    struct SavedFile {
+        QString hashFormat = QStringLiteral("sha256");
+        QByteArray hash;
+    };
+
     /// Off-thread result of hashing the local game folder and planning downloads.
     struct Plan {
         QStringList satisfied;
@@ -71,6 +79,10 @@ class PackSync : public QObject {
         /// Files the pack shipped once and no longer lists, still byte-identical
         /// to what was installed: leftovers of a removed mod, not the player's.
         QStringList removed;
+        /// Metafile payloads (jars) already on disk. Installations seeded from
+        /// the pack zip never downloaded them, so they were missing from the
+        /// state file and a mod the pack dropped stayed in mods/ forever.
+        QHash<QString, SavedFile> known;
     };
 
     struct MetafileResult {
@@ -91,14 +103,6 @@ class PackSync : public QObject {
         bool metafile = false;
     };
 
-    /// What the pack installed last time. The hash format travels with the
-    /// hash: a file the current manifest no longer lists has no other way to
-    /// be verified before it is deleted.
-    struct SavedFile {
-        QString hashFormat = QStringLiteral("sha256");
-        QByteArray hash;
-    };
-
     void fetchIndex();
     void parseIndex(const QByteArray& data);
     void scanLocalFiles();
@@ -112,6 +116,11 @@ class PackSync : public QObject {
     void retryLater(const Job& job);
     void completeEntry(const QString& entryPath);
     void maybeFinish();
+    /// Deletes files the pack marked as retired in "berry-retired.txt". A mod
+    /// dropped from the manifest while the jar is still on disk makes the
+    /// client advertise channels the server no longer has, and NeoForge then
+    /// refuses the connection.
+    void purgeRetired();
     void fail(const QString& message);
     /// Pack hashes applied on the last sync, in .berry-sync.json. Knowing what
     /// the pack shipped last time is what tells an untouched config apart from

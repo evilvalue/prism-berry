@@ -264,6 +264,10 @@ void PackSync::scanLocalFiles()
             fail(error);
         for (const QString& path : plan.removed)
             qInfo().noquote() << QStringLiteral("BerryTrip sync: удалён %1").arg(path);
+        // Record jars that were already on disk, so dropping the mod later can
+        // find them again instead of leaving them to break the connection.
+        for (auto it = plan.known.cbegin(); it != plan.known.cend(); ++it)
+            m_installed.insert(it.key(), it.value());
         for (const QString& path : plan.satisfied)
             completeEntry(path);
         for (const Job& job : plan.jobs)
@@ -349,10 +353,14 @@ PackSync::Plan PackSync::buildPlan(const QString& root, const QHash<QString, Ent
         add(job);
     }
 
+    // Jars the manifest still points at. The state records payloads as well,
+    // so without this the removal pass below would read a shipped jar as a
+    // leftover and re-download it on every launch.
+    QSet<QString> shippedPayloads;
+
     for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
         if (!it->metafile)
             continue;
-
         const QString localPath = QDir(root).filePath(it.key());
         const bool metafileOk = QFileInfo::exists(localPath) && hashFile(localPath, it->hashFormat) == it->hash;
 
@@ -361,6 +369,9 @@ PackSync::Plan PackSync::buildPlan(const QString& root, const QHash<QString, Ent
             QString error;
             if (readMetafile(localPath, it.key(), &payload, &error)) {
                 const QString payloadPath = QDir(root).filePath(payload.diskPath);
+                shippedPayloads.insert(payload.diskPath);
+                if (QFileInfo::exists(payloadPath))
+                    plan.known.insert(payload.diskPath, SavedFile{ payload.hashFormat, payload.hash });
                 if (isPlayerOwnedPath(payload.diskPath) && QFileInfo::exists(payloadPath)) {
                     plan.satisfied.append(it.key());
                     continue;
@@ -394,7 +405,7 @@ PackSync::Plan PackSync::buildPlan(const QString& root, const QHash<QString, Ent
     // player replaced with another version is theirs now, and configs are never
     // removed at all (the player tunes them).
     for (auto it = state.cbegin(); it != state.cend(); ++it) {
-        if (entries.contains(it.key()) || !isSafeRelativePath(it.key()))
+        if (entries.contains(it.key()) || shippedPayloads.contains(it.key()) || !isSafeRelativePath(it.key()))
             continue;
         if (isPlayerDataPath(it.key()))
             continue;
@@ -619,11 +630,58 @@ void PackSync::maybeFinish()
 
     m_running = false;
     if (m_errors.isEmpty()) {
+        purgeRetired();
         saveState();
         emit finished(true, QString());
     }
     else
         emit finished(false, m_errors.join(QLatin1Char('\n')));
+}
+
+void PackSync::purgeRetired()
+{
+    // The list itself is part of the pack, so it was downloaded just now and is
+    // always the pack's current opinion of what must not stay installed.
+    QFile list(QDir(m_root).filePath(QStringLiteral("berry-retired.txt")));
+    if (!list.open(QIODevice::ReadOnly | QIODevice::Text))
+        return;
+
+    const QStringList lines = QString::fromUtf8(list.readAll()).split(QLatin1Char('\n'));
+    for (const QString& raw : lines) {
+        const QString line = raw.trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
+            continue;
+
+        // "path" alone is enough, "path sha512:<hex>" additionally requires the
+        // file to be exactly the one the pack used to ship.
+        const QStringList parts = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        if (parts.isEmpty())
+            continue;
+        const QString path = parts.first();
+        if (!isSafeRelativePath(path))
+            continue;
+        // Shipped by the current pack (as an entry or as a metafile payload):
+        // a stale retired line must not take it away.
+        if (m_entries.contains(path) || m_installed.contains(path))
+            continue;
+
+        const QString full = QDir(m_root).filePath(path);
+        if (!QFileInfo::exists(full))
+            continue;
+
+        if (parts.size() > 1) {
+            const QString spec = parts.at(1);
+            const int colon = spec.indexOf(QLatin1Char(':'));
+            if (colon <= 0)
+                continue;
+            const QByteArray expected = QByteArray::fromHex(spec.mid(colon + 1).toLower().toLatin1());
+            if (expected.isEmpty() || hashFile(full, spec.left(colon)) != expected)
+                continue;  // replaced by the player: not ours to delete
+        }
+
+        if (QFile::remove(full))
+            qInfo().noquote() << QStringLiteral("BerryTrip sync: удалён устаревший файл %1").arg(path);
+    }
 }
 
 bool PackSync::readMetafile(const QString& localPath, const QString& metafilePath, Job* payload, QString* error)
