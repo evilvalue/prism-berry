@@ -11,6 +11,8 @@
 
 #include <QDir>
 
+#include "BuildConfig.h"
+
 #include "Application.h"
 #include "InstanceList.h"
 #include "minecraft/MinecraftInstance.h"
@@ -52,12 +54,13 @@ rR7GdiO9Rc1JRuaBp2/Od2ROspsp2tQYZRAoG57aWw==
 // Used only if the mod was not updated yet: the relay, then bare HTTP.
 constexpr auto AuthApiUrl = "https://berrytrip-auth-relay-6lacmy-preview.freebuff.site";
 constexpr auto AuthApiDirectUrl = "http://135.181.126.167:25712";
-constexpr auto LauncherVersion = "0.7.18";
 }  // namespace
 
 QString Config::version()
 {
-    return QString::fromLatin1(LauncherVersion);
+    // Taken from the build itself: a hand-written version here silently drifts
+    // from the release and makes the updater reinstall the same build forever.
+    return BuildConfig.versionString();
 }
 
 QString Config::instanceId()
