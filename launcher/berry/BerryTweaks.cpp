@@ -356,6 +356,46 @@ void Tweaks::setShadersEnabled(bool enabled)
     settings.setValue(QStringLiteral("tweaks/shaders"), enabled);
 }
 
+void ensureTranslationPack()
+{
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    if (settings.value(QStringLiteral("tweaks/ru_pack_added"), false).toBool())
+        return;
+
+    const QString path = QDir(gameDir()).filePath(QStringLiteral("options.txt"));
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return;
+    QStringList lines = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'));
+    file.close();
+
+    const QString pack = QStringLiteral("file/BerryTrip-RU.zip");
+    int index = -1;
+    for (int i = 0; i < lines.size(); ++i) {
+        if (lines.at(i).startsWith(QStringLiteral("resourcePacks:"), Qt::CaseInsensitive))
+            index = i;
+    }
+    if (index < 0)
+        return;
+
+    if (lines.at(index).contains(pack)) {
+        settings.setValue(QStringLiteral("tweaks/ru_pack_added"), true);
+        return;
+    }
+
+    QString value = lines.at(index).mid(QStringLiteral("resourcePacks:").size()).trimmed();
+    if (value.isEmpty() || value == QLatin1String("[]"))
+        value = QStringLiteral("[\"%1\"]").arg(pack);
+    else if (value.endsWith(QLatin1Char(']')))
+        value = value.left(value.size() - 1) + QStringLiteral(", \"%1\"]").arg(pack);
+    else
+        return;
+
+    lines[index] = QStringLiteral("resourcePacks:") + value;
+    if (writeLines(path, lines))
+        settings.setValue(QStringLiteral("tweaks/ru_pack_added"), true);
+}
+
 void Tweaks::applyAll()
 {
     if (gameDir().isEmpty())
@@ -366,8 +406,7 @@ void Tweaks::applyAll()
 
     setEnabled({ QStringLiteral("entity_model_features"), QStringLiteral("entity_texture_features") }, packsEnabled());
     for (const QString& locked : { QStringLiteral("journeymap"), QStringLiteral("immersive_paintings"),
-                                   QStringLiteral("emotecraft"), QStringLiteral("pop_up_emotes"),
-                                   QStringLiteral("notenoughanimations") })
+                                   QStringLiteral("emotecraft"), QStringLiteral("notenoughanimations") })
         setEnabled({ locked }, true);
 
     // Resource packs and shaders are written only when the launcher toggle
@@ -393,6 +432,8 @@ void Tweaks::applyAll()
     };
     applyIfChanged(QStringLiteral("packs"), packsEnabled(), QStringLiteral("options.txt"),
                    [](bool value) { return applyPacks(value); });
+    if (packsEnabled())
+        ensureTranslationPack();
     applyIfChanged(QStringLiteral("shaders"), shadersEnabled(), QStringLiteral("config/iris.properties"),
                    [](bool value) { return applyShaders(value); });
     applyDistantHorizons();

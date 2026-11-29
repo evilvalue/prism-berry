@@ -862,29 +862,6 @@ class NavButton : public QPushButton {
     QVariantAnimation* m_hoverAnim = nullptr;
 };
 
-QPixmap artPixmap(const QString& name)
-{
-    static QHash<QString, QPixmap> cache;
-    const auto found = cache.constFind(name);
-    if (found != cache.constEnd())
-        return found.value();
-    QPixmap pixmap(QStringLiteral(":/berry/art/%1.png").arg(name));
-    cache.insert(name, pixmap);
-    return pixmap;
-}
-
-/// A packaging sprite of the mod pack: 16x16 pixel art, scaled without any
-/// smoothing so it stays crisp like it does in the game.
-QLabel* art(QWidget* parent, const QString& name, int size)
-{
-    auto* label = new QLabel(parent);
-    label->setFixedSize(size, size);
-    label->setPixmap(artPixmap(name).scaled(size, size, Qt::KeepAspectRatio, Qt::FastTransformation));
-    label->setAttribute(Qt::WA_TransparentForMouseEvents);
-    label->setStyleSheet(QStringLiteral("background:transparent;"));
-    return label;
-}
-
 // ------------------------------------------------------------------ helpers
 QLabel* textLabel(const QString& text, int pixelSize, int weight, const QColor& color, QWidget* parent)
 {
@@ -1595,8 +1572,8 @@ void Panel::paintEvent(QPaintEvent*)
     QPainter painter(this);
     painter.fillRect(rect(), theme::Window);
 
-    // A berry glow that slowly breathes and pack sprites that drift: small
-    // motion keeps the flat dark surface alive without pulling attention.
+    // A berry glow that slowly breathes: small motion keeps the flat dark
+    // surface alive without pulling attention.
     const qreal breathe = 0.5 + 0.5 * std::sin(m_ambientPhase);
     QRadialGradient glow(QPointF(width() * 0.82, height() * 0.12), qMax<qreal>(300.0, width() * 0.45));
     QColor glowColor = theme::Accent;
@@ -1605,34 +1582,6 @@ void Panel::paintEvent(QPaintEvent*)
     glowColor.setAlpha(0);
     glow.setColorAt(1.0, glowColor);
     painter.fillRect(rect(), glow);
-
-    static const char* const names[] = { "slime_jelly", "creeper_candy", "spider_sweet",
-                                         "confetti_dragee", "earth_brownie", "emerald_candy" };
-    struct Spot {
-        qreal x;
-        qreal y;
-        int size;
-        qreal phase;
-    };
-    static const Spot spots[] = {
-        { 0.70, 0.08, 58, 0.0 }, { 0.88, 0.30, 38, 1.7 }, { 0.65, 0.58, 30, 3.1 },
-        { 0.82, 0.76, 50, 4.4 }, { 0.60, 0.90, 24, 5.6 }, { 0.95, 0.56, 28, 2.3 },
-    };
-
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    for (int i = 0; i < int(sizeof(spots) / sizeof(spots[0])); ++i) {
-        const QPixmap pixmap = artPixmap(QString::fromLatin1(names[i]));
-        if (pixmap.isNull())
-            continue;
-        const qreal wave = std::sin(m_ambientPhase + spots[i].phase);
-        const qreal drift = std::cos(m_ambientPhase * 0.7 + spots[i].phase);
-        const int size = spots[i].size;
-        const QPointF center(width() * spots[i].x + drift * 6.0, height() * spots[i].y + wave * 10.0);
-        painter.setOpacity(0.12 + 0.05 * (0.5 + 0.5 * wave));
-        painter.drawPixmap(QPointF(center.x() - size / 2.0, center.y() - size / 2.0),
-                           pixmap.scaled(size, size, Qt::KeepAspectRatio, Qt::FastTransformation));
-    }
-    painter.setOpacity(1.0);
 }
 
 void Panel::capturePages(const QString& dir)
@@ -1677,8 +1626,6 @@ QWidget* Panel::buildHome()
     setPill(m_chip, tr("Проверяю сборку"), ToneMuted);
     head->addWidget(m_chip, 0, Qt::AlignVCenter);
     head->addStretch(1);
-    head->addWidget(art(hero, QStringLiteral("marshmallow_ghast"), 26), 0, Qt::AlignVCenter);
-    head->addWidget(art(hero, QStringLiteral("emerald_candy"), 26), 0, Qt::AlignVCenter);
     left->addLayout(head);
 
     left->addSpacing(14);
@@ -1828,7 +1775,6 @@ QWidget* Panel::buildHome()
     auto* linksRow = new QHBoxLayout(links);
     linksRow->setContentsMargins(20, 14, 20, 14);
     linksRow->setSpacing(10);
-    linksRow->addWidget(art(links, QStringLiteral("confetti_dragee"), 22), 0, Qt::AlignVCenter);
     linksRow->addWidget(textLabel(QStringLiteral("BerryTrip"), 13, QFont::DemiBold, theme::Text, links), 0,
                         Qt::AlignVCenter);
     linksRow->addStretch(1);
@@ -2303,7 +2249,6 @@ QWidget* Panel::buildSettings()
     auto* actionsHead = new QHBoxLayout;
     actionsHead->addWidget(sectionTitle(tr("Сброс"), actionsCard), 0, Qt::AlignVCenter);
     actionsHead->addStretch(1);
-    actionsHead->addWidget(art(actionsCard, QStringLiteral("earth_brownie"), 24), 0, Qt::AlignVCenter);
     actionsLayout->addLayout(actionsHead);
     auto* reset = button(tr("Сбросить конфиги"), actionsCard, Button::GhostDanger, theme::Icon::Trash, true);
     reset->setFixedHeight(36);
@@ -2439,13 +2384,6 @@ QWidget* Panel::buildAbout()
     text->addWidget(textLabel(QStringLiteral("BerryTrip"), 20, QFont::DemiBold, theme::Text, head));
     text->addWidget(textLabel(tr("Версия %1").arg(Config::version()), 12, QFont::Normal, theme::Dim, head));
     headRow->addLayout(text, 1);
-
-    auto* artRow = new QHBoxLayout;
-    artRow->setSpacing(6);
-    artRow->addWidget(art(head, QStringLiteral("creeper_candy"), 28));
-    artRow->addWidget(art(head, QStringLiteral("slime_jelly"), 28));
-    artRow->addWidget(art(head, QStringLiteral("spider_sweet"), 28));
-    headRow->addLayout(artRow, 0);
     layout->addWidget(head);
 
     auto* columns = new QHBoxLayout;
