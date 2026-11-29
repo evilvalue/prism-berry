@@ -77,8 +77,10 @@ def add_path(archive: zipfile.ZipFile, source: Path, arcname: str) -> None:
         archive.write(source, arcname)
     elif source.is_dir():
         for item in sorted(source.rglob("*")):
-            if item.is_file():
-                archive.write(item, f"{arcname}/{item.relative_to(source).as_posix()}")
+            parts = item.relative_to(source).parts
+            if not item.is_file() or any(part.startswith(".") for part in parts):
+                continue
+            archive.write(item, f"{arcname}/{item.relative_to(source).as_posix()}")
 
 
 def build_instance_zip(instance: Path, target: Path) -> None:
