@@ -55,6 +55,7 @@ class Panel : public QWidget {
     /// Development helper: renders every page to <dir>/page-N.png. Only used
     /// when BERRY_UI_SHOT is set, so the UI can be reviewed without a display.
     void capturePages(const QString& dir);
+    void capturePublish(const QString& dir);
 
    protected:
     void paintEvent(QPaintEvent* event) override;
@@ -74,7 +75,10 @@ class Panel : public QWidget {
     void refreshAuth();
     void refreshLaunch();
     void removeLegacyAutomodpack();
+    QString developeDir() const;
+    QString envValue(const QString& dir, const QString& key) const;
     void pushInstance();
+    void runPublish(const QString& script, const QString& selectionPath);
     void refreshDiagnostics();
     void startSync();
     void startPing();

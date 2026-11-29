@@ -1,0 +1,641 @@
+// SPDX-License-Identifier: GPL-3.0-only
+/*
+ *  BerryTrip Launcher - single server build of Prism Launcher
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, version 3.
+ */
+
+#include "PublishDialog.h"
+
+#include "BerryTheme.h"
+
+#include "minecraft/MinecraftInstance.h"
+
+#include <QCheckBox>
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
+#include <QFont>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QPushButton>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QScrollBar>
+#include <QSet>
+#include <QTreeWidget>
+#include <QVBoxLayout>
+
+#include <algorithm>
+
+namespace berry {
+
+namespace {
+
+QString field(const QString& text, const QString& key)
+{
+    const QRegularExpression re(QStringLiteral("(?m)^\\s*%1\\s*=\\s*\"([^\"]*)\"").arg(QRegularExpression::escape(key)));
+    const auto match = re.match(text);
+    return match.hasMatch() ? match.captured(1) : QString();
+}
+
+QString humanSize(qint64 bytes)
+{
+    if (bytes <= 0)
+        return QString();
+    if (bytes >= 1024LL * 1024LL)
+        return QStringLiteral("%1 МБ").arg(bytes / 1048576.0, 0, 'f', 1);
+    return QStringLiteral("%1 КБ").arg(bytes / 1024.0, 0, 'f', 0);
+}
+
+bool isHiddenPath(const QString& path)
+{
+    const auto parts = path.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    for (const auto& part : parts) {
+        if (part.startsWith(QLatin1Char('.')))
+            return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+PublishDialog::PublishDialog(MinecraftInstance* instance, const QString& developeDir, const QString& packRoot, QWidget* parent)
+    : QDialog(parent), m_gameRoot(instance ? instance->gameRoot() : QString()), m_packRoot(packRoot),
+      m_developeDir(developeDir)
+{
+    if (m_packRoot.isEmpty() && !m_gameRoot.isEmpty())
+        m_packRoot = QDir(m_gameRoot).filePath(QStringLiteral("packwiz"));
+
+    scan();
+    buildUi();
+    populate();
+}
+
+void PublishDialog::scan()
+{
+    if (m_gameRoot.isEmpty() || !QFileInfo::exists(m_gameRoot))
+        return;
+
+    scanMods();
+    scanResources();
+    scanConfigs();
+    scanClientFiles();
+}
+
+void PublishDialog::addItem(Item item)
+{
+    item.size = qMax<qint64>(0, item.size);
+    m_items.append(std::move(item));
+}
+
+void PublishDialog::scanMods()
+{
+    if (m_packRoot.isEmpty() || !QFileInfo::exists(QDir(m_packRoot).filePath(QStringLiteral("pack.toml"))))
+        return;
+
+    const QDir packMods(QDir(m_packRoot).filePath(QStringLiteral("mods")));
+    const QDir gameMods(QDir(m_gameRoot).filePath(QStringLiteral("mods")));
+    QSet<QString> packJars;
+    QSet<QString> packMetaJars;
+
+    const QStringList metafiles = packMods.entryList({ QStringLiteral("*.pw.toml") }, QDir::Files, QDir::Name);
+    for (const QString& meta : metafiles) {
+        QFile file(packMods.filePath(meta));
+        if (!file.open(QIODevice::ReadOnly))
+            continue;
+        const QString text = QString::fromUtf8(file.readAll());
+        const QString filename = field(text, QStringLiteral("filename"));
+        const QString name = field(text, QStringLiteral("name"));
+        const QString side = field(text, QStringLiteral("side"));
+        const QString url = field(text, QStringLiteral("url"));
+        if (!filename.isEmpty())
+            packMetaJars.insert(filename);
+
+        QString source = QStringLiteral("Пак");
+        if (url.contains(QStringLiteral("modrinth"), Qt::CaseInsensitive))
+            source = QStringLiteral("Modrinth");
+        else if (url.contains(QStringLiteral("curseforge"), Qt::CaseInsensitive) ||
+                 url.contains(QStringLiteral("forgecdn"), Qt::CaseInsensitive))
+            source = QStringLiteral("CurseForge");
+        else if (!url.isEmpty())
+            source = QStringLiteral("Сайт");
+
+        qint64 size = QFileInfo(packMods.filePath(filename)).size();
+        if (size <= 0)
+            size = QFileInfo(gameMods.filePath(filename)).size();
+
+        Item item;
+        item.category = Mods;
+        item.name = name.isEmpty() ? QFileInfo(filename).completeBaseName() : name;
+        item.relPath = QStringLiteral("mods/") + meta;
+        item.source = side == QLatin1String("server") ? tr("Только сервер") : source;
+        item.meta = side == QLatin1String("client")   ? tr("клиент")
+                    : side == QLatin1String("server") ? tr("не для клиента")
+                                                      : tr("обе стороны");
+        if (size > 0)
+            item.meta += QStringLiteral(" · ") + humanSize(size);
+        item.size = size;
+        item.autoDownload = side != QLatin1String("server");
+        item.local = false;
+        item.locked = side == QLatin1String("server");
+        item.selected = true;
+        addItem(item);
+
+        if (!filename.isEmpty())
+            packJars.insert(filename);
+    }
+
+    // Raw jars live in the pack and are downloaded straight from Pages; they
+    // have no Modrinth/CurseForge metadata, so they are shown as pack files.
+    const QStringList rawJars = packMods.entryList({ QStringLiteral("*.jar") }, QDir::Files, QDir::Name);
+    for (const QString& jar : rawJars) {
+        if (packJars.contains(jar))
+            continue;
+        Item item;
+        item.category = Mods;
+        item.name = QFileInfo(jar).completeBaseName();
+        item.relPath = QStringLiteral("mods/") + jar;
+        item.source = tr("В паке");
+        item.meta = tr("локальный в паке");
+        item.size = QFileInfo(packMods.filePath(jar)).size();
+        item.autoDownload = false;
+        item.local = false;
+        item.selected = true;
+        addItem(item);
+    }
+
+    // Jars the developer dropped into the instance by hand. They are not part
+    // of the pack yet; ticking one copies it into the pack and uploads it.
+    const QStringList localJars = gameMods.entryList({ QStringLiteral("*.jar") }, QDir::Files, QDir::Name);
+    for (const QString& jar : localJars) {
+        if (packJars.contains(jar) || packMetaJars.contains(jar))
+            continue;
+        if (jar.startsWith(QStringLiteral("automodpack"), Qt::CaseInsensitive) ||
+            jar.startsWith(QStringLiteral("pop_up_emotes"), Qt::CaseInsensitive))
+            continue;
+        Item item;
+        item.category = Mods;
+        item.name = QFileInfo(jar).completeBaseName();
+        item.relPath = QStringLiteral("mods/") + jar;
+        item.source = tr("Локальный");
+        item.meta = tr("будет добавлен в пак");
+        item.size = QFileInfo(gameMods.filePath(jar)).size();
+        item.autoDownload = false;
+        item.local = true;
+        item.selected = false;
+        addItem(item);
+    }
+}
+
+void PublishDialog::scanResources()
+{
+    const QDir game(m_gameRoot);
+    const QDir pack(m_packRoot);
+
+    auto scanFolder = [&](const QString& folder, Category category) {
+        const QDir dir(game.filePath(folder));
+        const QStringList files = dir.entryList({ QStringLiteral("*.zip") }, QDir::Files, QDir::Name);
+        for (const QString& name : files) {
+            Item item;
+            item.category = category;
+            item.name = QFileInfo(name).completeBaseName();
+            item.relPath = folder + QLatin1Char('/') + name;
+            item.size = QFileInfo(dir.filePath(name)).size();
+            const bool inPack = QFileInfo(pack.filePath(folder + QLatin1Char('/') + name)).exists();
+            item.source = inPack ? tr("В паке") : tr("Локальный");
+            item.autoDownload = inPack;
+            item.local = !inPack;
+            item.selected = true;
+            item.meta = humanSize(item.size);
+            addItem(item);
+        }
+    };
+
+    scanFolder(QStringLiteral("resourcepacks"), ResourcePacks);
+    scanFolder(QStringLiteral("shaderpacks"), Shaders);
+}
+
+void PublishDialog::scanConfigs()
+{
+    const QDir game(m_gameRoot);
+    for (const QString& folder : { QStringLiteral("config"), QStringLiteral("defaultconfigs") }) {
+        const QString root = game.filePath(folder);
+        if (!QFileInfo::exists(root))
+            continue;
+        QDirIterator it(root, QDir::Files, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            const QString path = it.next();
+            const QString rel = folder + QLatin1Char('/') + QDir(root).relativeFilePath(path);
+            if (isHiddenPath(rel) || rel.endsWith(QStringLiteral(".pw.toml")))
+                continue;
+            Item item;
+            item.category = Configs;
+            item.name = QDir(root).relativeFilePath(path);
+            item.relPath = rel;
+            item.source = tr("Текущая сборка");
+            item.size = QFileInfo(path).size();
+            item.meta = humanSize(item.size);
+            item.selected = true;
+            addItem(item);
+        }
+    }
+}
+
+void PublishDialog::scanClientFiles()
+{
+    const QDir game(m_gameRoot);
+    for (const QString& name : { QStringLiteral("options.txt"), QStringLiteral("servers.dat") }) {
+        const QFileInfo file(game.filePath(name));
+        if (!file.exists())
+            continue;
+        Item item;
+        item.category = ClientFiles;
+        item.name = name;
+        item.relPath = name;
+        item.source = tr("Клиентский файл");
+        item.size = file.size();
+        item.meta = humanSize(item.size);
+        item.selected = true;
+        addItem(item);
+    }
+}
+
+void PublishDialog::buildUi()
+{
+    setWindowTitle(tr("Публикация сборки"));
+    setMinimumSize(1000, 640);
+    resize(1120, 740);
+
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(22, 20, 22, 16);
+    root->setSpacing(12);
+
+    auto* title = new QLabel(tr("Публикация сборки"), this);
+    title->setFont(theme::ui(22, QFont::DemiBold));
+    root->addWidget(title);
+
+    auto* subtitle = new QLabel(
+        tr("Отметь, что получат все игроки. Моды с Modrinth и CurseForge лаунчер скачивает сам; "
+           "локальные файлы можно добавить в пак. Конфиги и клиентские файлы попадут в архивы обновления."),
+        this);
+    subtitle->setWordWrap(true);
+    subtitle->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
+    root->addWidget(subtitle);
+
+    auto* body = new QHBoxLayout();
+    body->setSpacing(14);
+
+    m_side = new QListWidget(this);
+    m_side->setFixedWidth(212);
+    m_side->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_side->setTextElideMode(Qt::ElideRight);
+    m_side->setWordWrap(false);
+    m_side->setObjectName(QStringLiteral("publishSide"));
+    const QList<QPair<QString, Category>> sections = {
+        { tr("Все файлы"), All },       { tr("Моды"), Mods },
+        { tr("Ресурспаки"), ResourcePacks }, { tr("Шейдеры"), Shaders },
+        { tr("Конфиги"), Configs },     { tr("Клиентские файлы"), ClientFiles },
+    };
+    for (const auto& [label, category] : sections) {
+        auto* item = new QListWidgetItem(label, m_side);
+        item->setData(Qt::UserRole, static_cast<int>(category));
+        item->setData(Qt::UserRole + 1, label);
+    }
+    m_side->setCurrentRow(0);
+    body->addWidget(m_side);
+
+    auto* right = new QVBoxLayout();
+    right->setSpacing(8);
+
+    auto* searchRow = new QHBoxLayout();
+    m_search = new QLineEdit(this);
+    m_search->setPlaceholderText(tr("Поиск по файлам…"));
+    m_search->setClearButtonEnabled(true);
+    searchRow->addWidget(m_search, 1);
+    m_all = new QPushButton(tr("Выбрать всё"), this);
+    m_none = new QPushButton(tr("Снять всё"), this);
+    searchRow->addWidget(m_all);
+    searchRow->addWidget(m_none);
+    right->addLayout(searchRow);
+
+    m_count = new QLabel(this);
+    m_count->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
+    right->addWidget(m_count);
+
+    m_tree = new QTreeWidget(this);
+    m_tree->setColumnCount(4);
+    m_tree->setHeaderLabels({ tr("Файл"), tr("Источник"), tr("Размер / сторона"), tr("Путь") });
+    m_tree->setRootIsDecorated(false);
+    m_tree->setUniformRowHeights(true);
+    m_tree->setAlternatingRowColors(true);
+    m_tree->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_tree->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    m_tree->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    m_tree->header()->setSectionResizeMode(3, QHeaderView::Stretch);
+    right->addWidget(m_tree, 1);
+
+    m_details = new QLabel(this);
+    m_details->setWordWrap(true);
+    m_details->setTextFormat(Qt::RichText);
+    m_details->setMinimumHeight(38);
+    m_details->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
+    right->addWidget(m_details);
+
+    m_hint = new QLabel(this);
+    m_hint->setWordWrap(true);
+    m_hint->hide();
+    right->addWidget(m_hint);
+
+    m_confirm = new QCheckBox(tr("Понимаю: снятые моды исчезнут у всех игроков"), this);
+    m_confirm->hide();
+    right->addWidget(m_confirm);
+
+    auto* footer = new QHBoxLayout();
+    footer->addStretch(1);
+    auto* cancel = new QPushButton(tr("Отмена"), this);
+    m_publish = new QPushButton(tr("Опубликовать"), this);
+    m_publish->setObjectName(QStringLiteral("primary"));
+    footer->addWidget(cancel);
+    footer->addWidget(m_publish);
+    right->addLayout(footer);
+
+    body->addLayout(right, 1);
+    root->addLayout(body, 1);
+
+    connect(m_side, &QListWidget::currentRowChanged, this, [this] { populate(); });
+    connect(m_search, &QLineEdit::textChanged, this, [this] { populate(); });
+    connect(m_tree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* row, int column) {
+        if (m_populating || column != 0 || !row)
+            return;
+        const int index = row->data(0, Qt::UserRole).toInt();
+        if (index < 0 || index >= m_items.size())
+            return;
+        Item& item = m_items[index];
+        if (item.locked)
+            return;
+        item.selected = row->checkState(0) == Qt::Checked;
+        refreshSummary();
+    });
+    connect(m_tree, &QTreeWidget::currentItemChanged, this,
+            [this](QTreeWidgetItem* row, QTreeWidgetItem*) { showDetails(row); });
+    connect(m_all, &QPushButton::clicked, this, [this] { setCategorySelected(true); });
+    connect(m_none, &QPushButton::clicked, this, [this] { setCategorySelected(false); });
+    connect(m_confirm, &QCheckBox::toggled, this, [this] { refreshSummary(); });
+    connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+    connect(m_publish, &QPushButton::clicked, this, [this] {
+        if (writeSelection())
+            accept();
+        else
+            m_hint->setText(tr("Не удалось сохранить выбор. Проверь папку develope."));
+    });
+
+    theme::apply(this);
+    // The sidebar is a fixed list; the theme's scrollbar styling makes a
+    // pointless horizontal bar visible even when ScrollBarAlwaysOff is set.
+    m_side->horizontalScrollBar()->hide();
+}
+
+void PublishDialog::populate()
+{
+    if (!m_tree || !m_side)
+        return;
+
+    m_populating = true;
+    m_tree->clear();
+    const int category = currentCategory();
+
+    for (int i = 0; i < m_items.size(); ++i) {
+        const Item& item = m_items[i];
+        if (category != All && static_cast<int>(item.category) != category)
+            continue;
+        if (!matchesFilter(item))
+            continue;
+
+        auto* row = new QTreeWidgetItem(m_tree);
+        row->setText(0, item.name);
+        row->setText(1, item.source);
+        row->setText(2, item.meta);
+        row->setText(3, item.relPath);
+        row->setData(0, Qt::UserRole, i);
+        for (int column = 0; column < 4; ++column)
+            row->setToolTip(column, item.relPath);
+
+        if (item.locked) {
+            row->setFlags((row->flags() | Qt::ItemIsUserCheckable) & ~Qt::ItemIsEnabled);
+            row->setCheckState(0, Qt::Checked);
+            row->setForeground(1, theme::Dim);
+            row->setForeground(3, theme::Dim);
+        } else {
+            row->setFlags(row->flags() | Qt::ItemIsUserCheckable);
+            row->setCheckState(0, item.selected ? Qt::Checked : Qt::Unchecked);
+            if (item.local)
+                row->setForeground(1, theme::Warn);
+            else if (item.source == QLatin1String("Modrinth"))
+                row->setForeground(1, theme::Ok);
+            else if (item.source == QLatin1String("CurseForge"))
+                row->setForeground(1, theme::Warn);
+            else
+                row->setForeground(1, theme::Muted);
+        }
+    }
+
+    m_populating = false;
+    if (m_tree->topLevelItemCount() > 0)
+        m_tree->setCurrentItem(m_tree->topLevelItem(0));
+    refreshSummary();
+}
+
+bool PublishDialog::matchesFilter(const Item& item) const
+{
+    const QString query = m_search ? m_search->text().trimmed() : QString();
+    if (query.isEmpty())
+        return true;
+    return item.name.contains(query, Qt::CaseInsensitive) || item.relPath.contains(query, Qt::CaseInsensitive) ||
+           item.source.contains(query, Qt::CaseInsensitive);
+}
+
+int PublishDialog::currentCategory() const
+{
+    if (!m_side || !m_side->currentItem())
+        return All;
+    return m_side->currentItem()->data(Qt::UserRole).toInt();
+}
+
+void PublishDialog::setCategorySelected(bool selected)
+{
+    const int category = currentCategory();
+    for (auto& item : m_items) {
+        if (item.locked)
+            continue;
+        if (category == All || static_cast<int>(item.category) == category)
+            item.selected = selected;
+    }
+    populate();
+}
+
+void PublishDialog::refreshSummary()
+{
+    if (!m_count || !m_publish || !m_hint || !m_confirm)
+        return;
+
+    int selected = 0;
+    int selectedAuto = 0;
+    int selectedLocal = 0;
+    int removedMods = 0;
+    QHash<int, int> counts;
+
+    for (const auto& item : m_items) {
+        counts[static_cast<int>(item.category)]++;
+        if (item.selected)
+            ++selected;
+        if (item.category == Mods && item.selected && item.autoDownload)
+            ++selectedAuto;
+        if (item.category == Mods && item.selected && item.local)
+            ++selectedLocal;
+        if (item.category == Mods && !item.selected && !item.local && !item.locked)
+            ++removedMods;
+    }
+
+    if (m_side) {
+        for (int row = 0; row < m_side->count(); ++row) {
+            auto* sideItem = m_side->item(row);
+            const int category = sideItem->data(Qt::UserRole).toInt();
+            const QString label = sideItem->data(Qt::UserRole + 1).toString();
+            const int count = category == All ? m_items.size() : counts.value(category);
+            sideItem->setText(QStringLiteral("%1  %2").arg(label, QString::number(count)));
+        }
+    }
+
+    m_count->setText(tr("Выбрано %1 из %2 · из сайтов: %3 · локальные моды: %4")
+                         .arg(selected)
+                         .arg(m_items.size())
+                         .arg(selectedAuto)
+                         .arg(selectedLocal));
+
+    if (removedMods > 0) {
+        m_hint->setText(tr("Без %1 модов игроки останутся без них: файлы удалятся у всех. "
+                           "Это не затронет сервер, но может сломать вход.")
+                            .arg(removedMods));
+        m_hint->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Warn.name()));
+        m_hint->show();
+        m_confirm->show();
+    } else if (selectedLocal > 0) {
+        m_hint->setText(tr("Локальные моды будут добавлены в пак и загружены на сервер."));
+        m_hint->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
+        m_hint->show();
+        m_confirm->hide();
+        m_confirm->setChecked(false);
+    } else {
+        m_hint->hide();
+        m_confirm->hide();
+        m_confirm->setChecked(false);
+    }
+
+    const bool blocked = removedMods > 0 && !m_confirm->isChecked();
+    m_publish->setEnabled(selected > 0 && !blocked);
+    m_publish->setText(tr("Опубликовать (%1)").arg(selected));
+}
+
+void PublishDialog::showDetails(QTreeWidgetItem* row)
+{
+    if (!m_details)
+        return;
+    if (!row) {
+        m_details->clear();
+        return;
+    }
+    const int index = row->data(0, Qt::UserRole).toInt();
+    if (index < 0 || index >= m_items.size()) {
+        m_details->clear();
+        return;
+    }
+    const Item& item = m_items[index];
+
+    QString description;
+    switch (item.category) {
+        case Mods:
+            if (item.locked)
+                description = tr("Мод отмечен как серверный: клиентам он не нужен и не скачивается.");
+            else if (item.local)
+                description = tr("Локальный мод. Если отметить, он попадёт в пак и на сервер.");
+            else if (item.autoDownload)
+                description = tr("Лаунчер скачивает этот мод с %1 — в архивы он не входит.").arg(item.source);
+            else
+                description = tr("Файл уже лежит в паке и скачивается с GitHub Pages.");
+            break;
+        case ResourcePacks:
+        case Shaders:
+            description = tr("Файл попадёт в instance.zip и будет распакован у игроков.");
+            break;
+        case Configs:
+            description = tr("Файл попадёт в configs.zip.");
+            break;
+        case ClientFiles:
+            description = tr("Клиентский файл попадёт в instance.zip.");
+            break;
+        default:
+            break;
+    }
+
+    m_details->setText(QStringLiteral("<b>%1</b><br>%2<br><span style=\"color:%3\">%4</span>")
+                           .arg(item.name.toHtmlEscaped(), item.relPath.toHtmlEscaped(), theme::Dim.name(),
+                                description.toHtmlEscaped()));
+}
+
+bool PublishDialog::writeSelection()
+{
+    QJsonArray files;
+    QJsonArray keep;
+    QJsonArray add;
+
+    for (const auto& item : m_items) {
+        if (!item.selected)
+            continue;
+        if (item.category == Mods) {
+            if (item.local)
+                add.append(item.relPath);
+            else
+                keep.append(item.relPath);
+        } else {
+            files.append(item.relPath);
+        }
+    }
+
+    QJsonObject mods;
+    mods.insert(QStringLiteral("keep"), keep);
+    mods.insert(QStringLiteral("add"), add);
+
+    QJsonObject root;
+    root.insert(QStringLiteral("files"), files);
+    root.insert(QStringLiteral("mods"), mods);
+    if (!m_gameRoot.isEmpty())
+        root.insert(QStringLiteral("instance"), QFileInfo(m_gameRoot).dir().absolutePath());
+
+    const QDir dir(m_developeDir.isEmpty() ? QDir::tempPath() : m_developeDir);
+    m_selectionPath = dir.filePath(QStringLiteral(".publish-selection.json"));
+    QSaveFile file(m_selectionPath);
+    if (!file.open(QIODevice::WriteOnly)) {
+        m_selectionPath.clear();
+        return false;
+    }
+    file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    if (!file.commit()) {
+        m_selectionPath.clear();
+        return false;
+    }
+    return true;
+}
+
+}  // namespace berry

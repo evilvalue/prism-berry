@@ -1,3 +1,9 @@
+param(
+    [string] $Selection = "",
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]] $Rest
+)
+
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $python = $env:BERRY_PYTHON
@@ -7,5 +13,9 @@ if (-not $python) {
 if (-not $python) {
     throw "Python не найден. Укажи BERRY_PYTHON в develope/.env или установи Python."
 }
-& $python (Join-Path $here "push.py")
+$extra = @()
+if ($Selection) {
+    $extra += @("--selection", $Selection)
+}
+& $python (Join-Path $here "push.py") @extra @Rest
 exit $LASTEXITCODE

@@ -89,6 +89,7 @@
 #include "berry/BerryPing.h"
 #include "berry/BerryServers.h"
 #include "berry/BerrySkin.h"
+#include "berry/PublishDialog.h"
 #include "berry/BerrySkin3D.h"
 #include "berry/BerryTheme.h"
 #include "berry/BerryTweaks.h"
@@ -1622,6 +1623,20 @@ void Panel::capturePages(const QString& dir)
     }
 }
 
+void Panel::capturePublish(const QString& dir)
+{
+    if (!m_instance)
+        return;
+    QDir().mkpath(dir);
+    const QString develope = developeDir();
+    PublishDialog dialog(m_instance, develope, envValue(develope, QStringLiteral("PACKWIZ_DIR")), this);
+    dialog.show();
+    QCoreApplication::processEvents();
+    QApplication::processEvents();
+    dialog.grab().save(QDir(dir).filePath(QStringLiteral("publish.png")));
+    dialog.close();
+}
+
 QWidget* Panel::buildHome()
 {
     auto* content = new QWidget;
@@ -2664,12 +2679,8 @@ void Panel::removeLegacyAutomodpack()
     notice(tr("Убраны устаревшие моды, ломавшие запуск."));
 }
 
-void Panel::pushInstance()
+QString Panel::developeDir() const
 {
-    static constexpr qint64 OwnerTelegramId = 932360263LL;
-    if (m_devRunning || !m_auth || m_auth->telegramId() != OwnerTelegramId)
-        return;
-
     QStringList candidates;
     const QString custom = qEnvironmentVariable("BERRY_DEVELOPE_DIR");
     if (!custom.isEmpty())
@@ -2679,21 +2690,75 @@ void Panel::pushInstance()
     candidates << QDir(exe).filePath(QStringLiteral("develope"));
     candidates << QDir(exe + QStringLiteral("/../..")).absolutePath() + QStringLiteral("/develope");
     candidates << QDir(exe + QStringLiteral("/../../..")).absolutePath() + QStringLiteral("/develope");
-
-    QString script;
     for (const QString& dir : candidates) {
-        const QString path = QDir(dir).filePath(QStringLiteral("push.ps1"));
-        if (QFileInfo::exists(path)) {
-            script = path;
-            break;
-        }
+        if (QFileInfo::exists(QDir(dir).filePath(QStringLiteral("push.ps1"))))
+            return dir;
     }
-    if (script.isEmpty()) {
+    return QString();
+}
+
+QString Panel::envValue(const QString& dir, const QString& key) const
+{
+    QFile file(QDir(dir).filePath(QStringLiteral(".env")));
+    if (!file.open(QIODevice::ReadOnly))
+        return QString();
+    const QStringList lines = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'));
+    for (const QString& raw : lines) {
+        const QString line = raw.trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
+            continue;
+        const int equals = line.indexOf(QLatin1Char('='));
+        if (equals <= 0 || line.left(equals).trimmed() != key)
+            continue;
+        QString value = line.mid(equals + 1).trimmed();
+        if (value.size() >= 2 && (value.front() == QLatin1Char('"') || value.front() == QLatin1Char('\'')) &&
+            value.front() == value.back())
+            value = value.mid(1, value.size() - 2);
+        return value;
+    }
+    return QString();
+}
+
+void Panel::pushInstance()
+{
+    static constexpr qint64 OwnerTelegramId = 932360263LL;
+    if (m_devRunning || !m_auth || m_auth->telegramId() != OwnerTelegramId)
+        return;
+    if (!m_instance) {
+        if (m_devStatus)
+            m_devStatus->setText(tr("Сборка ещё не готова."));
+        return;
+    }
+    if (m_instance->isRunning()) {
+        if (m_devStatus)
+            m_devStatus->setText(tr("Закрой Minecraft перед публикацией."));
+        notice(tr("Закрой Minecraft: файлы сборки нельзя менять на ходу."));
+        return;
+    }
+
+    const QString dir = developeDir();
+    if (dir.isEmpty()) {
         if (m_devStatus)
             m_devStatus->setText(tr("Не найден develope/push.ps1 рядом с лаунчером."));
         return;
     }
 
+    const QString pack = envValue(dir, QStringLiteral("PACKWIZ_DIR"));
+    if (pack.isEmpty() || !QFileInfo::exists(QDir(pack).filePath(QStringLiteral("pack.toml")))) {
+        if (m_devStatus)
+            m_devStatus->setText(tr("В develope/.env не указан рабочий PACKWIZ_DIR."));
+        return;
+    }
+
+    PublishDialog dialog(m_instance, dir, pack, this);
+    if (dialog.exec() != QDialog::Accepted || dialog.selectionPath().isEmpty())
+        return;
+
+    runPublish(QDir(dir).filePath(QStringLiteral("push.ps1")), dialog.selectionPath());
+}
+
+void Panel::runPublish(const QString& script, const QString& selectionPath)
+{
     m_devRunning = true;
     m_devLog.clear();
     if (m_devPush)
@@ -2732,9 +2797,11 @@ void Panel::pushInstance()
         process->deleteLater();
     });
 
-    process->start(QStringLiteral("powershell.exe"),
-                   { QStringLiteral("-NoProfile"), QStringLiteral("-ExecutionPolicy"), QStringLiteral("Bypass"),
-                     QStringLiteral("-File"), QDir::toNativeSeparators(script) });
+    QStringList args{ QStringLiteral("-NoProfile"), QStringLiteral("-ExecutionPolicy"), QStringLiteral("Bypass"),
+                      QStringLiteral("-File"), QDir::toNativeSeparators(script) };
+    if (!selectionPath.isEmpty())
+        args << QStringLiteral("-Selection") << QDir::toNativeSeparators(selectionPath);
+    process->start(QStringLiteral("powershell.exe"), args);
 }
 
 void Panel::startSync()
@@ -3279,6 +3346,13 @@ void installSoloUi(QMainWindow* window)
         const QString dir = qEnvironmentVariable("BERRY_UI_SHOT");
         QTimer::singleShot(1200, panel, [panel, dir] {
             panel->capturePages(dir);
+            qApp->quit();
+        });
+    }
+    if (qEnvironmentVariableIsSet("BERRY_PUBLISH_SHOT")) {
+        const QString dir = qEnvironmentVariable("BERRY_PUBLISH_SHOT");
+        QTimer::singleShot(1500, panel, [panel, dir] {
+            panel->capturePublish(dir);
             qApp->quit();
         });
     }

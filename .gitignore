@@ -74,3 +74,6 @@ flatbuild
 
 # developer secrets
 develope/.env
+
+# publish editor selection
+develope/.publish-selection.json

@@ -1,17 +1,25 @@
 """Publish the current BerryTrip instance.
 
-Run through push.ps1 from the launcher's developer button.
+Run through push.ps1 from the launcher's publish editor.
 
-What it does, in order:
-  1. rebuilds launcher/instance.zip and launcher/configs.zip from INSTANCE_DIR;
-  2. runs `packwiz refresh` so every changed file gets a fresh hash;
-  3. uploads new/changed jars from packwiz/mods to the game server over SFTP;
-  4. commits and pushes the pack repository (GitHub Pages publishes it).
+Without --selection it keeps the old behaviour: every client file is packed and
+the pack's mods are left untouched. With --selection it applies exactly the
+JSON written by the editor:
+
+    {
+      "files": ["config/foo.toml", "resourcepacks/x.zip", ...],
+      "mods": {"keep": ["mods/foo.pw.toml", ...], "add": ["mods/local.jar"]}
+    }
+
+A mod missing from "keep" is removed from the pack, so PackSync deletes it for
+players too. Files listed in "add" are copied from the instance into the pack.
 
 Secrets live in develope/.env next to this file and are never printed.
 """
 from __future__ import annotations
 
+import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -72,45 +80,101 @@ def packwiz_exe() -> str:
     raise SystemExit("packwiz не найден. Укажи PACKWIZ_EXE в develope/.env.")
 
 
-def add_path(archive: zipfile.ZipFile, source: Path, arcname: str) -> None:
+def hidden(rel: Path) -> bool:
+    return any(part.startswith(".") for part in rel.parts)
+
+
+def add_file(archive: zipfile.ZipFile, source: Path, arcname: str) -> None:
     if source.is_file():
         archive.write(source, arcname)
-    elif source.is_dir():
-        for item in sorted(source.rglob("*")):
-            parts = item.relative_to(source).parts
-            if not item.is_file() or any(part.startswith(".") for part in parts):
-                continue
-            archive.write(item, f"{arcname}/{item.relative_to(source).as_posix()}")
 
 
-def build_instance_zip(instance: Path, target: Path) -> None:
+def add_tree(archive: zipfile.ZipFile, source: Path, arcname: str) -> None:
+    if not source.is_dir():
+        return
+    for item in sorted(source.rglob("*")):
+        rel = item.relative_to(source)
+        if item.is_file() and not hidden(rel):
+            archive.write(item, f"{arcname}/{rel.as_posix()}")
+
+
+def build_instance_zip(instance: Path, target: Path, selected: set[str] | None = None) -> None:
     mc = instance / "minecraft"
     target.parent.mkdir(parents=True, exist_ok=True)
+
+    def wanted(rel: str) -> bool:
+        return selected is None or rel in selected
+
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
         for name in ("README.txt", "instance.cfg", "mmc-pack.json"):
             if (instance / name).is_file():
                 archive.write(instance / name, name)
         for name in ("options.txt", "packwiz-installer-bootstrap.jar", "servers.dat"):
-            if (mc / name).is_file():
-                archive.write(mc / name, f"minecraft/{name}")
-        iris = mc / "config" / "iris.properties"
-        if iris.is_file():
-            archive.write(iris, "minecraft/config/iris.properties")
+            if wanted(name):
+                add_file(archive, mc / name, f"minecraft/{name}")
+        if wanted("config/iris.properties"):
+            add_file(archive, mc / "config" / "iris.properties", "minecraft/config/iris.properties")
         for folder in ("resourcepacks", "shaderpacks"):
-            add_path(archive, mc / folder, f"minecraft/{folder}")
+            if selected is None:
+                add_tree(archive, mc / folder, f"minecraft/{folder}")
+            else:
+                for rel in sorted(selected):
+                    if rel.startswith(f"{folder}/"):
+                        add_file(archive, mc / rel, f"minecraft/{rel}")
     print(f"instance.zip: {target.stat().st_size / 1048576:.1f} МБ", flush=True)
 
 
-def build_configs_zip(instance: Path, target: Path) -> None:
+def build_configs_zip(instance: Path, target: Path, selected: set[str] | None = None) -> None:
     mc = instance / "minecraft"
     target.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
-        for folder in ("config", "defaultconfigs"):
-            add_path(archive, mc / folder, folder)
-        for name in ("options.txt", "servers.dat"):
-            if (mc / name).is_file():
-                archive.write(mc / name, name)
+        if selected is None:
+            for folder in ("config", "defaultconfigs"):
+                add_tree(archive, mc / folder, folder)
+            for name in ("options.txt", "servers.dat"):
+                add_file(archive, mc / name, name)
+        else:
+            for rel in sorted(selected):
+                if rel.startswith(("config/", "defaultconfigs/", "options.txt", "servers.dat")):
+                    add_file(archive, mc / rel, rel)
     print(f"configs.zip: {target.stat().st_size / 1048576:.1f} МБ", flush=True)
+
+
+def read_selection(path: Path) -> tuple[set[str], set[str], set[str], Path | None]:
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    files = {str(item) for item in data.get("files", [])}
+    mods = data.get("mods", {})
+    keep = {str(item) for item in mods.get("keep", [])}
+    add = {str(item) for item in mods.get("add", [])}
+    instance = Path(data["instance"]) if data.get("instance") else None
+    return files, keep, add, instance
+
+
+def apply_mod_selection(pack_root: Path, instance: Path, keep: set[str], add: set[str]) -> None:
+    pack_mods = pack_root / "mods"
+    removed = 0
+    if pack_mods.is_dir():
+        for item in list(pack_mods.iterdir()):
+            is_metafile = item.name.endswith(".pw.toml")
+            if not item.is_file() or not (is_metafile or item.suffix == ".jar"):
+                continue
+            rel = f"mods/{item.name}"
+            if rel not in keep:
+                item.unlink()
+                removed += 1
+
+    copied = 0
+    for rel in sorted(add):
+        source = instance / "minecraft" / rel
+        target = pack_root / rel
+        if not source.is_file():
+            print(f"  пропущен (нет файла): {rel}", flush=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        copied += 1
+
+    print(f"Моды: оставлено/добавлено {len(keep) + copied}, удалено {removed}", flush=True)
 
 
 def upload_mods(pack_root: Path) -> None:
@@ -164,15 +228,31 @@ def publish_repo(pack_root: Path) -> None:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Publish the BerryTrip instance")
+    parser.add_argument("--selection", type=Path, help="JSON written by the publish editor")
+    args = parser.parse_args()
+
     pack_root = Path(setting("PACKWIZ_DIR")).expanduser()
-    instance = Path(setting("INSTANCE_DIR")).expanduser()
+    files: set[str] | None = None
+    chosen_instance: Path | None = None
+    if args.selection:
+        files, keep, add, chosen_instance = read_selection(args.selection)
+
+    # The editor may run against the installed instance while INSTANCE_DIR in
+    # .env points at the developer copy; the selection carries the real path.
+    instance = chosen_instance or Path(setting("INSTANCE_DIR")).expanduser()
     if not (pack_root / "pack.toml").is_file():
         raise SystemExit(f"PACKWIZ_DIR не похож на пак: {pack_root}")
     if not (instance / "instance.cfg").is_file():
-        raise SystemExit(f"INSTANCE_DIR не похож на инстанс: {instance}")
+        raise SystemExit(f"Инстанс не найден: {instance}")
 
-    build_instance_zip(instance, pack_root / "launcher" / "instance.zip")
-    build_configs_zip(instance, pack_root / "launcher" / "configs.zip")
+    if args.selection:
+        apply_mod_selection(pack_root, instance, keep, add)
+    else:
+        print("Выбор не передан: публикую все клиентские файлы, моды пака не меняю.", flush=True)
+
+    build_instance_zip(instance, pack_root / "launcher" / "instance.zip", files)
+    build_configs_zip(instance, pack_root / "launcher" / "configs.zip", files)
     run([packwiz_exe(), "refresh"], pack_root)
     upload_mods(pack_root)
     publish_repo(pack_root)
