@@ -13,6 +13,9 @@ JSON written by the editor:
 
 A mod missing from "keep" is removed from the pack, so PackSync deletes it for
 players too. Files listed in "add" are copied from the instance into the pack.
+Selected configs, resourcepacks, shaderpacks, emotes and client files are also
+copied into the pack: instance.zip/configs.zip only cover fresh installs, while
+existing players get updates through the pack index.
 
 Secrets live in develope/.env next to this file and are never printed.
 """
@@ -150,6 +153,37 @@ def read_selection(path: Path) -> tuple[set[str], set[str], set[str], Path | Non
     return files, keep, add, instance
 
 
+def sync_selected_files(pack_root: Path, instance: Path, files: set[str]) -> None:
+    """Copy selected configs, packs, emotes and client files into the pack.
+
+    instance.zip/configs.zip only help fresh installs. Existing players receive
+    updates through PackSync from the pack index, so the same files have to be
+    written into packwiz as well.
+    """
+    mc = instance / "minecraft"
+    prefixes = ("config/", "defaultconfigs/", "resourcepacks/", "shaderpacks/", "emotes/")
+    copied = 0
+    for rel in sorted(files):
+        if rel not in ("options.txt", "servers.dat") and not rel.startswith(prefixes):
+            continue
+        source = mc / rel
+        if not source.is_file():
+            continue
+        target = pack_root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        copied += 1
+
+        # Emotecraft keeps the icon next to the binary emote; publish both.
+        if rel.startswith("emotes/") and rel.endswith(".emotecraft"):
+            icon = source.with_suffix(".png")
+            if icon.is_file():
+                shutil.copy2(icon, target.with_suffix(".png"))
+                copied += 1
+
+    print(f"В пак добавлено файлов: {copied}", flush=True)
+
+
 def apply_mod_selection(pack_root: Path, instance: Path, keep: set[str], add: set[str]) -> None:
     pack_mods = pack_root / "mods"
     removed = 0
@@ -248,6 +282,7 @@ def main() -> int:
 
     if args.selection:
         apply_mod_selection(pack_root, instance, keep, add)
+        sync_selected_files(pack_root, instance, files)
     else:
         print("Выбор не передан: публикую все клиентские файлы, моды пака не меняю.", flush=True)
 

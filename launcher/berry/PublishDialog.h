@@ -48,6 +48,7 @@ class PublishDialog : public QDialog {
         ResourcePacks,
         Shaders,
         Configs,
+        Emotes,
         ClientFiles,
     };
 
@@ -69,6 +70,7 @@ class PublishDialog : public QDialog {
     void scanMods();
     void scanResources();
     void scanConfigs();
+    void scanEmotes();
     void scanClientFiles();
     void addItem(Item item);
     void populate();

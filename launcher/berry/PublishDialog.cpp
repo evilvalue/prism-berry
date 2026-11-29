@@ -89,6 +89,7 @@ void PublishDialog::scan()
     scanMods();
     scanResources();
     scanConfigs();
+    scanEmotes();
     scanClientFiles();
 }
 
@@ -171,6 +172,7 @@ void PublishDialog::scanMods()
         item.autoDownload = false;
         item.local = false;
         item.selected = true;
+        packJars.insert(jar);
         addItem(item);
     }
 
@@ -236,7 +238,7 @@ void PublishDialog::scanConfigs()
         while (it.hasNext()) {
             const QString path = it.next();
             const QString rel = folder + QLatin1Char('/') + QDir(root).relativeFilePath(path);
-            if (isHiddenPath(rel) || rel.endsWith(QStringLiteral(".pw.toml")))
+            if (isHiddenPath(rel) || rel.endsWith(QStringLiteral(".pw.toml")) || rel.endsWith(QStringLiteral(".new")))
                 continue;
             Item item;
             item.category = Configs;
@@ -248,6 +250,31 @@ void PublishDialog::scanConfigs()
             item.selected = true;
             addItem(item);
         }
+    }
+}
+
+void PublishDialog::scanEmotes()
+{
+    const QDir game(m_gameRoot);
+    const QDir pack(m_packRoot);
+    const QDir dir(game.filePath(QStringLiteral("emotes")));
+    if (!dir.exists())
+        return;
+
+    const QStringList files = dir.entryList({ QStringLiteral("*.emotecraft") }, QDir::Files, QDir::Name);
+    for (const QString& name : files) {
+        Item item;
+        item.category = Emotes;
+        item.name = QFileInfo(name).completeBaseName();
+        item.relPath = QStringLiteral("emotes/") + name;
+        const QFileInfo icon(dir.filePath(QFileInfo(name).completeBaseName() + QStringLiteral(".png")));
+        item.size = QFileInfo(dir.filePath(name)).size() + (icon.isFile() ? icon.size() : 0);
+        const bool inPack = QFileInfo(pack.filePath(item.relPath)).exists();
+        item.source = inPack ? tr("В паке") : tr("Новая");
+        item.meta = icon.isFile() ? tr("эмоция + иконка") : tr("эмоция");
+        item.local = !inPack;
+        item.selected = true;
+        addItem(item);
     }
 }
 
@@ -286,7 +313,8 @@ void PublishDialog::buildUi()
 
     auto* subtitle = new QLabel(
         tr("Отметь, что получат все игроки. Моды с Modrinth и CurseForge лаунчер скачивает сам; "
-           "локальные файлы можно добавить в пак. Конфиги и клиентские файлы попадут в архивы обновления."),
+           "локальные файлы можно добавить в пак. Конфиги, эмоции и клиентские файлы обновятся и в паке, "
+           "и в архивах для новых установок."),
         this);
     subtitle->setWordWrap(true);
     subtitle->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
@@ -304,7 +332,8 @@ void PublishDialog::buildUi()
     const QList<QPair<QString, Category>> sections = {
         { tr("Все файлы"), All },       { tr("Моды"), Mods },
         { tr("Ресурспаки"), ResourcePacks }, { tr("Шейдеры"), Shaders },
-        { tr("Конфиги"), Configs },     { tr("Клиентские файлы"), ClientFiles },
+        { tr("Конфиги"), Configs },     { tr("Эмоции"), Emotes },
+        { tr("Клиентские файлы"), ClientFiles },
     };
     for (const auto& [label, category] : sections) {
         auto* item = new QListWidgetItem(label, m_side);
@@ -483,7 +512,7 @@ void PublishDialog::setCategorySelected(bool selected)
 {
     const int category = currentCategory();
     for (auto& item : m_items) {
-        if (item.locked)
+        if (item.locked || !matchesFilter(item))
             continue;
         if (category == All || static_cast<int>(item.category) == category)
             item.selected = selected;
@@ -583,13 +612,19 @@ void PublishDialog::showDetails(QTreeWidgetItem* row)
             break;
         case ResourcePacks:
         case Shaders:
-            description = tr("Файл попадёт в instance.zip и будет распакован у игроков.");
+            description = tr("Файл попадёт в пак и в instance.zip: обновится у всех и распакуется у новых игроков. "
+                              "Снятая галочка не удаляет старую версию из пака.");
             break;
         case Configs:
-            description = tr("Файл попадёт в configs.zip.");
+            description = tr("Файл попадёт в пак и в configs.zip: обновится у всех и распакуется у новых игроков. "
+                              "Снятая галочка не удаляет старую версию из пака.");
+            break;
+        case Emotes:
+            description = tr("Эмоция и её иконка попадут в пак и скачаются игрокам при обновлении. "
+                              "Снятая галочка не удаляет старую версию из пака.");
             break;
         case ClientFiles:
-            description = tr("Клиентский файл попадёт в instance.zip.");
+            description = tr("Файл попадёт в пак и в instance.zip.");
             break;
         default:
             break;
