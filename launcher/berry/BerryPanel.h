@@ -12,6 +12,8 @@
 #include <QVector>
 #include <QWidget>
 
+#include "berry/BerryServers.h"
+
 class QButtonGroup;
 class QComboBox;
 class QCheckBox;
@@ -57,7 +59,6 @@ class Panel : public QWidget {
 
    private:
     QWidget* buildHome();
-    QWidget* buildAccount();
     QWidget* buildSkins();
     QWidget* buildSettings();
     QWidget* buildDiagnostics();
@@ -70,6 +71,7 @@ class Panel : public QWidget {
     void startSync();
     void startPing();
     void onPlay();
+    void onJoin();
     void onAuthClicked();
     void onMemoryChanged(int gigabytes);
     void onJavaEdited();
@@ -94,6 +96,8 @@ class Panel : public QWidget {
     PackSync* m_sync = nullptr;
     TelegramAuth* m_auth = nullptr;
     ServerPing* m_ping = nullptr;
+    QVector<ServerPing*> m_serverPings;
+    QVector<ServerEntry> m_servers;
     QTimer* m_pollTimer = nullptr;
     QTimer* m_pingTimer = nullptr;
     QStackedWidget* m_pages = nullptr;
@@ -114,6 +118,8 @@ class Panel : public QWidget {
     QLabel* m_status = nullptr;
     QPushButton* m_play = nullptr;
     QPushButton* m_retry = nullptr;
+    QComboBox* m_server = nullptr;
+    QPushButton* m_join = nullptr;
 
     QLineEdit* m_nick = nullptr;
     QLabel* m_authStatus = nullptr;

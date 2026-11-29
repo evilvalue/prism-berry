@@ -27,6 +27,7 @@
 #include <QFrame>
 #include <QFutureWatcher>
 #include <QGridLayout>
+#include <QHash>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -78,6 +79,7 @@
 #include "berry/BerryInstance.h"
 #include "berry/BerryPackSync.h"
 #include "berry/BerryPing.h"
+#include "berry/BerryServers.h"
 #include "berry/BerrySkin.h"
 #include "berry/BerrySkin3D.h"
 #include "berry/BerryTheme.h"
@@ -99,11 +101,10 @@ namespace berry {
 namespace {
 
 constexpr auto SiteUrl = "https://evilvalue.github.io/berry/";
-constexpr auto TelegramUrl = "https://t.me/killberriesbot";
-constexpr auto ReleasesUrl = "https://github.com/evilvalue/prism-berry/releases/latest";
+constexpr auto ChannelUrl = "https://t.me/killberries";
+constexpr auto ChatUrl = "https://t.me/BerryTripChat";
 constexpr auto SourcesUrl = "https://github.com/evilvalue/prism-berry";
 constexpr auto UpstreamUrl = "https://github.com/PrismLauncher/PrismLauncher";
-constexpr auto PackLine = "Minecraft 1.21.1 · NeoForge 21.1.267";
 
 // ------------------------------------------------------------------- filters
 class OverlayFilter : public QObject {
@@ -700,6 +701,29 @@ class NavButton : public QPushButton {
     theme::Icon m_icon;
 };
 
+QPixmap artPixmap(const QString& name)
+{
+    static QHash<QString, QPixmap> cache;
+    const auto found = cache.constFind(name);
+    if (found != cache.constEnd())
+        return found.value();
+    QPixmap pixmap(QStringLiteral(":/berry/art/%1.png").arg(name));
+    cache.insert(name, pixmap);
+    return pixmap;
+}
+
+/// A packaging sprite of the mod pack: 16x16 pixel art, scaled without any
+/// smoothing so it stays crisp like it does in the game.
+QLabel* art(QWidget* parent, const QString& name, int size)
+{
+    auto* label = new QLabel(parent);
+    label->setFixedSize(size, size);
+    label->setPixmap(artPixmap(name).scaled(size, size, Qt::KeepAspectRatio, Qt::FastTransformation));
+    label->setAttribute(Qt::WA_TransparentForMouseEvents);
+    label->setStyleSheet(QStringLiteral("background:transparent;"));
+    return label;
+}
+
 // ------------------------------------------------------------------ helpers
 QLabel* textLabel(const QString& text, int pixelSize, int weight, const QColor& color, QWidget* parent)
 {
@@ -959,8 +983,22 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
     connect(m_toastTimer, &QTimer::timeout, m_toast, &QLabel::hide);
 
     m_auth = new TelegramAuth(this);
-    m_ping = new ServerPing(this);
     m_updater = new Updater(this);
+
+    // The instance owns the server list; only its names reach the interface.
+    m_servers = Servers::entries();
+    for (int i = 0; i < m_servers.size(); ++i) {
+        auto* ping = new ServerPing(this);
+        connect(ping, &ServerPing::finished, this, [this, i](const ServerPing::Status& status) {
+            if (!m_server || i < 0 || i >= m_server->count() || i >= m_servers.size())
+                return;
+            const QString name = m_servers.at(i).name;
+            m_server->setItemText(i, status.ok
+                                         ? tr("%1 · %2 в игре").arg(name, QString::number(qMax(0, status.online)))
+                                         : name);
+        });
+        m_serverPings.append(ping);
+    }
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
@@ -1047,9 +1085,9 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
         theme::Icon icon;
     };
     const QVector<NavEntry> navEntries{
-        { tr("Главная"), theme::Icon::Home },       { tr("Аккаунт"), theme::Icon::User },
-        { tr("Скины"), theme::Icon::Shirt },        { tr("Настройки"), theme::Icon::Sliders },
-        { tr("Диагностика"), theme::Icon::Pulse },  { tr("О лаунчере"), theme::Icon::Info },
+        { tr("Главная"), theme::Icon::Home },       { tr("Скины"), theme::Icon::Shirt },
+        { tr("Настройки"), theme::Icon::Sliders },  { tr("Диагностика"), theme::Icon::Pulse },
+        { tr("О лаунчере"), theme::Icon::Info },
     };
 
     m_nav = new QButtonGroup(this);
@@ -1097,7 +1135,7 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
     accountOpen->setIcon(theme::icon(theme::Icon::Chevron, theme::Dim));
     accountOpen->setIconSize(QSize(14, 14));
     accountOpen->setStyleSheet(QStringLiteral("background:transparent; border:none;"));
-    connect(accountOpen, &QPushButton::clicked, this, [this] { goToPage(1); });
+    connect(accountOpen, &QPushButton::clicked, this, [this] { goToPage(0); });
     accountLayout->addWidget(accountOpen, 0, Qt::AlignVCenter);
 
     sideLayout->addWidget(accountCard);
@@ -1110,7 +1148,6 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
     contentLayout->setSpacing(0);
 
     m_pages->addWidget(buildHome());
-    m_pages->addWidget(buildAccount());
     m_pages->addWidget(buildSkins());
     m_pages->addWidget(buildSettings());
     m_pages->addWidget(buildDiagnostics());
@@ -1128,13 +1165,12 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
     // ------------------------------------------------------------------ state
     if (m_shot) {
         setPill(m_chip, tr("Готово к игре"), ToneOk);
-        m_motd->setText(tr("Выживание с модами"));
-        m_players->setText(QStringLiteral("3 / 20"));
-        m_pingLabel->setText(QStringLiteral("34 мс"));
+        if (m_server && m_server->count() > 0 && !m_servers.isEmpty())
+            m_server->setItemText(0, tr("%1 · 3 в игре").arg(m_servers.first().name));
         m_status->setText(tr("Сборка готова"));
         m_play->setEnabled(true);
-        m_homeAccount->setText(QStringLiteral("Steve"));
-        m_homeAccountNote->setText(tr("вход выполнен"));
+        m_join->setEnabled(true);
+        refreshSkins();
         m_progress->hide();
         m_retry->hide();
         setStatusLabel(m_authStatus, tr("Вход выполнен. Ник в вайтлисте."), theme::Ok);
@@ -1202,24 +1238,6 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
         refreshAuth();
     });
 
-    connect(m_ping, &ServerPing::finished, this, [this](const ServerPing::Status& status) {
-        if (status.ok) {
-            m_motd->setText(status.motd.isEmpty() ? tr("Без описания") : status.motd);
-            m_players->setText(status.max > 0 ? QStringLiteral("%1 / %2").arg(status.online).arg(status.max)
-                                              : QString::number(status.online));
-            m_pingLabel->setText(QStringLiteral("%1 мс").arg(status.ping));
-            m_pingLabel->setStyleSheet(QStringLiteral("color:%1;")
-                                           .arg(status.ping < 120 ? theme::Ok.name()
-                                                : status.ping < 300 ? theme::Warn.name()
-                                                                    : theme::Err.name()));
-        } else {
-            m_motd->setText(tr("Сервер недоступен"));
-            m_players->setText(QStringLiteral("—"));
-            m_pingLabel->setText(QStringLiteral("—"));
-            m_pingLabel->setToolTip(status.error);
-            m_pingLabel->setStyleSheet(QStringLiteral("color:%1;").arg(theme::Err.name()));
-        }
-    });
 
     Tweaks::applyAll();
 
@@ -1393,8 +1411,32 @@ void Panel::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
     painter.fillRect(rect(), theme::Window);
-}
 
+    // The pack's own item sprites, scattered faintly behind the pages: the
+    // launcher belongs to this server, not to Prism Launcher.
+    static const char* const names[] = { "slime_jelly", "creeper_candy", "spider_sweet",
+                                         "confetti_dragee", "earth_brownie", "emerald_candy" };
+    struct Spot {
+        qreal x;
+        qreal y;
+        int size;
+    };
+    static const Spot spots[] = {
+        { 0.70, 0.08, 58 }, { 0.88, 0.30, 38 }, { 0.65, 0.58, 30 },
+        { 0.82, 0.76, 50 }, { 0.60, 0.90, 24 }, { 0.95, 0.56, 28 },
+    };
+
+    painter.setOpacity(0.14);
+    for (int i = 0; i < int(sizeof(spots) / sizeof(spots[0])); ++i) {
+        const QPixmap pixmap = artPixmap(QString::fromLatin1(names[i]));
+        if (pixmap.isNull())
+            continue;
+        const int size = spots[i].size;
+        painter.drawPixmap(QPointF(width() * spots[i].x - size / 2.0, height() * spots[i].y - size / 2.0),
+                           pixmap.scaled(size, size, Qt::KeepAspectRatio, Qt::FastTransformation));
+    }
+    painter.setOpacity(1.0);
+}
 void Panel::capturePages(const QString& dir)
 {
     if (!m_pages)
@@ -1412,65 +1454,115 @@ QWidget* Panel::buildHome()
 {
     auto* content = new QWidget;
     auto* layout = new QVBoxLayout(content);
-    layout->setContentsMargins(30, 26, 30, 26);
+    layout->setContentsMargins(30, 24, 30, 26);
     layout->setSpacing(16);
 
-    // ------------------------------------------------------- launcher update
-    m_updateBanner = new Card(Card::Accent, content);
-    auto* bannerLayout = new QVBoxLayout(m_updateBanner);
-    bannerLayout->setContentsMargins(18, 14, 18, 14);
-    bannerLayout->setSpacing(10);
-    auto* bannerHead = new QHBoxLayout;
-    bannerHead->setSpacing(12);
-    bannerHead->addWidget(iconBadge(m_updateBanner, theme::Icon::Download, theme::AccentHi), 0, Qt::AlignVCenter);
-    auto* bannerText = new QVBoxLayout;
-    bannerText->setSpacing(2);
-    m_updateText = textLabel(tr("Доступно обновление лаунчера."), 13, QFont::Medium, theme::Text, m_updateBanner);
-    bannerText->addWidget(m_updateText);
-    bannerText->addWidget(textLabel(tr("Скачается и установится само."), 12, QFont::Normal, theme::Dim,
-                                    m_updateBanner));
-    bannerHead->addLayout(bannerText, 1);
-    m_updateButton = button(tr("Скачать"), m_updateBanner, Button::Primary);
-    m_updateButton->setFixedHeight(36);
-    connect(m_updateButton, &QPushButton::clicked, this, &Panel::installUpdate);
-    bannerHead->addWidget(m_updateButton, 0, Qt::AlignVCenter);
-    bannerLayout->addLayout(bannerHead);
-    m_updateProgress = new ProgressBar(m_updateBanner);
-    m_updateProgress->hide();
-    bannerLayout->addWidget(m_updateProgress);
-    m_updateBanner->hide();
-    layout->addWidget(m_updateBanner);
-
-    // ------------------------------------------------------------ hero + skin
-    // One card holds both the launch block and the skin: two separate cards of
-    // different heights left a dead gap in the middle of the page.
     auto* hero = new Card(Card::Flat, content);
     auto* heroRow = new QHBoxLayout(hero);
-    heroRow->setContentsMargins(26, 22, 22, 22);
-    heroRow->setSpacing(24);
+    heroRow->setContentsMargins(26, 24, 26, 24);
+    heroRow->setSpacing(26);
 
-    auto* heroLayout = new QVBoxLayout;
-    heroLayout->setSpacing(0);
+    auto* left = new QVBoxLayout;
+    left->setSpacing(0);
 
-    auto* heroTop = new QHBoxLayout;
-    heroTop->setSpacing(10);
+    auto* head = new QHBoxLayout;
+    head->setSpacing(8);
     m_chip = new QLabel(hero);
     setPill(m_chip, tr("Проверяю сборку"), ToneMuted);
-    heroTop->addWidget(m_chip, 0, Qt::AlignVCenter);
-    heroTop->addStretch(1);
-    heroTop->addWidget(textLabel(PackLine, 12, QFont::Normal, theme::Dim, hero), 0, Qt::AlignVCenter);
-    heroLayout->addLayout(heroTop);
+    head->addWidget(m_chip, 0, Qt::AlignVCenter);
+    head->addStretch(1);
+    head->addWidget(art(hero, QStringLiteral("marshmallow_ghast"), 26), 0, Qt::AlignVCenter);
+    head->addWidget(art(hero, QStringLiteral("emerald_candy"), 26), 0, Qt::AlignVCenter);
+    left->addLayout(head);
 
-    heroLayout->addSpacing(16);
-    auto* heroTitle = textLabel(tr("BerryTrip"), 30, QFont::Bold, theme::Text, hero);
+    left->addSpacing(14);
+    auto* heroTitle = textLabel(QStringLiteral("BerryTrip"), 32, QFont::Bold, theme::Text, hero);
     heroTitle->setWordWrap(false);
-    heroLayout->addWidget(heroTitle);
-    heroLayout->addSpacing(4);
-    heroLayout->addWidget(body(tr("Сервер с модами, русским переводом и своей сборкой. "
-                                  "Вход без Microsoft — просто нажми кнопку."),
-                               hero));
+    left->addWidget(heroTitle);
 
-    heroLayout->addSpacing(22);
+    // Login lives here: the account is one nick and one button, it does not
+    // deserve a page of its own.
+    left->addSpacing(18);
+    left->addWidget(textLabel(tr("Ник в Minecraft"), 12, QFont::Medium, theme::Muted, hero));
+    left->addSpacing(6);
+
+    auto* nickRow = new QHBoxLayout;
+    nickRow->setSpacing(8);
+    m_nick = new QLineEdit(hero);
+    m_nick->setPlaceholderText(tr("3–16 символов: латиница, цифры, _"));
+    m_nick->setMinimumHeight(42);
+    m_nick->setFont(theme::ui(14));
+    m_nick->setClearButtonEnabled(true);
+    connect(m_nick, &QLineEdit::returnPressed, this, &Panel::onAuthClicked);
+    nickRow->addWidget(m_nick, 1);
+
+    auto* loginButton = button(tr("Войти"), hero, Button::Primary);
+    loginButton->setIconPainter(theme::paintTelegram);
+    loginButton->setMinimumWidth(140);
+    loginButton->setFixedHeight(42);
+    m_login = loginButton;
+    connect(m_login, &QPushButton::clicked, this, &Panel::onAuthClicked);
+    nickRow->addWidget(m_login, 0);
+    left->addLayout(nickRow);
+
+    left->addSpacing(10);
+    m_authStatus = new QLabel(hero);
+    m_authStatus->setWordWrap(true);
+    m_authStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    setStatusLabel(m_authStatus, tr("Введи ник и подтверди вход в Telegram."), theme::Dim);
+    left->addWidget(m_authStatus);
+
+    auto* accountRow = new QHBoxLayout;
+    accountRow->setSpacing(6);
+    m_openTelegram = button(tr("Скопировать ссылку"), hero, Button::Ghost, theme::Icon::Copy, true);
+    m_openTelegram->hide();
+    connect(m_openTelegram, &QPushButton::clicked, this, [this] {
+        const QString link = m_auth->pendingLink();
+        if (link.isEmpty()) {
+            setStatusLabel(m_authStatus, tr("Ссылка ещё не получена — начни вход заново."), theme::Warn);
+            return;
+        }
+        QApplication::clipboard()->setText(link);
+        setStatusLabel(m_authStatus, tr("Ссылка скопирована — открой её в Telegram."), theme::Ok);
+    });
+    m_logout = button(tr("Выйти"), hero, Button::GhostDanger, theme::Icon::Logout, true);
+    connect(m_logout, &QPushButton::clicked, this, [this] {
+        m_auth->logout();
+        refreshAuth();
+    });
+    accountRow->addWidget(m_openTelegram);
+    accountRow->addWidget(m_logout);
+    accountRow->addStretch(1);
+    left->addLayout(accountRow);
+
+    left->addSpacing(16);
+    left->addWidget(divider(hero));
+    left->addSpacing(16);
+
+    left->addWidget(textLabel(tr("Сервер"), 12, QFont::Medium, theme::Muted, hero));
+    left->addSpacing(6);
+    m_server = new QComboBox(hero);
+    m_server->setMinimumHeight(44);
+    m_server->setFont(theme::ui(14, QFont::Medium));
+    m_server->setCursor(Qt::PointingHandCursor);
+    m_server->setMaxVisibleItems(10);
+    if (m_servers.isEmpty()) {
+        m_server->addItem(tr("Сервер не найден"), 0);
+        m_server->setEnabled(false);
+    } else {
+        for (int i = 0; i < m_servers.size(); ++i)
+            m_server->addItem(m_servers.at(i).name, i);
+    }
+    left->addWidget(m_server);
+
+    left->addSpacing(8);
+    m_join = button(tr("Подключиться"), hero, Button::Secondary, theme::Icon::Server, true);
+    m_join->setFixedHeight(44);
+    m_join->setEnabled(false);
+    connect(m_join, &QPushButton::clicked, this, &Panel::onJoin);
+    left->addWidget(m_join);
+
+    left->addSpacing(18);
     auto* playRow = new QHBoxLayout;
     playRow->setSpacing(16);
     m_play = button(tr("Играть"), hero, Button::Primary, theme::Icon::Play, true);
@@ -1489,42 +1581,17 @@ QWidget* Panel::buildHome()
     connect(m_retry, &QPushButton::clicked, this, &Panel::startSync);
     playInfo->addWidget(m_retry, 0, Qt::AlignLeft);
     playRow->addLayout(playInfo, 1);
-    heroLayout->addLayout(playRow);
+    left->addLayout(playRow);
 
     m_progress = new ProgressBar(hero);
     m_progress->setMaximum(100);
     m_progress->setValue(0);
     m_progress->hide();
-    heroLayout->addSpacing(14);
-    heroLayout->addWidget(m_progress);
-    heroLayout->addStretch(1);
+    left->addSpacing(12);
+    left->addWidget(m_progress);
+    left->addStretch(1);
 
-    heroLayout->addSpacing(18);
-    heroLayout->addWidget(divider(hero));
-    heroLayout->addSpacing(16);
-    auto* features = new QHBoxLayout;
-    features->setSpacing(22);
-    const auto feature = [&](theme::Icon icon, const QString& text) {
-        auto* item = plain(new QWidget(hero));
-        auto* row = new QHBoxLayout(item);
-        row->setContentsMargins(0, 0, 0, 0);
-        row->setSpacing(8);
-        auto* mark = new QLabel(item);
-        mark->setFixedSize(16, 16);
-        mark->setPixmap(theme::icon(icon, theme::Accent).pixmap(QSize(16, 16)));
-        row->addWidget(mark, 0, Qt::AlignVCenter);
-        auto* label = textLabel(text, 12, QFont::Normal, theme::Muted, item);
-        label->setWordWrap(false);
-        row->addWidget(label);
-        return item;
-    };
-    features->addWidget(feature(theme::Icon::Shield, tr("Без Microsoft")));
-    features->addWidget(feature(theme::Icon::Refresh, tr("Авто-обновление")));
-    features->addWidget(feature(theme::Icon::Globe, tr("Русский перевод")));
-    features->addStretch(1);
-    heroLayout->addLayout(features);
-
-    heroRow->addLayout(heroLayout, 1);
+    heroRow->addLayout(left, 1);
 
     auto* edge = new QFrame(hero);
     edge->setFixedWidth(1);
@@ -1532,273 +1599,44 @@ QWidget* Panel::buildHome()
     heroRow->addWidget(edge);
 
     auto* skinCard = plain(new QWidget(hero));
-    skinCard->setFixedWidth(268);
+    skinCard->setFixedWidth(320);
     auto* skinLayout = new QVBoxLayout(skinCard);
     skinLayout->setContentsMargins(0, 0, 0, 0);
-    skinLayout->setSpacing(0);
-
-    auto* skinHead = new QHBoxLayout;
-    skinHead->setSpacing(8);
-    auto* skinTitle = textLabel(tr("Твой скин"), 13, QFont::DemiBold, theme::Text, skinCard);
-    skinHead->addWidget(skinTitle, 0, Qt::AlignVCenter);
-    skinHead->addStretch(1);
-    auto* viewTag = new QLabel(QStringLiteral("3D"), skinCard);
-    setPill(viewTag, QStringLiteral("3D"), ToneMuted);
-    skinHead->addWidget(viewTag, 0, Qt::AlignVCenter);
-    skinLayout->addLayout(skinHead);
+    skinLayout->setSpacing(10);
 
     m_skinPreview = new Skin3D(skinCard);
-    m_skinPreview->setMinimumWidth(240);
-    m_skinPreview->setFixedHeight(206);
-    m_skinPreview->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_skinPreview->setMinimumWidth(300);
+    m_skinPreview->setMinimumHeight(360);
+    m_skinPreview->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     skinLayout->addWidget(m_skinPreview, 1);
 
-    m_skinName = textLabel(tr("Скин не выбран"), 12, QFont::Normal, theme::Dim, skinCard);
-    m_skinName->setAlignment(Qt::AlignHCenter);
-    skinLayout->addWidget(m_skinName);
-    skinLayout->addSpacing(10);
     auto* openSkins = button(tr("Все скины"), skinCard, Button::Secondary, theme::Icon::Shirt, true);
-    connect(openSkins, &QPushButton::clicked, this, [this] { goToPage(2); });
+    connect(openSkins, &QPushButton::clicked, this, [this] { goToPage(1); });
     skinLayout->addWidget(openSkins);
 
     heroRow->addWidget(skinCard, 0);
     layout->addWidget(hero);
 
-    // ----------------------------------------------------------- three cards
-    auto* cards = new QHBoxLayout;
-    cards->setSpacing(16);
-
-    auto* server = new Card(Card::Flat, content);
-    auto* serverLayout = new QVBoxLayout(server);
-    serverLayout->setContentsMargins(18, 16, 18, 16);
-    serverLayout->setSpacing(8);
-
-    auto* serverHead = new QHBoxLayout;
-    serverHead->setSpacing(10);
-    serverHead->addWidget(textLabel(tr("Сервер"), 13, QFont::DemiBold, theme::Text, server), 0, Qt::AlignVCenter);
-    serverHead->addStretch(1);
-    m_pingLabel = new QLabel(QStringLiteral("—"), server);
-    m_pingLabel->setFont(theme::ui(12, QFont::Medium));
-    m_pingLabel->setStyleSheet(QStringLiteral("color:%1;").arg(theme::Dim.name()));
-    serverHead->addWidget(m_pingLabel, 0, Qt::AlignVCenter);
-    serverLayout->addLayout(serverHead);
-
-    m_motd = textLabel(tr("Проверяю сервер…"), 14, QFont::Medium, theme::Text, server);
-    m_motd->setWordWrap(true);
-    serverLayout->addWidget(m_motd);
-
-    auto* serverMeta = new QHBoxLayout;
-    serverMeta->setSpacing(8);
-    auto* address = new QLabel(Config::serverAddress(), server);
-    address->setFont(theme::ui(12));
-    address->setStyleSheet(QStringLiteral("color:%1;").arg(theme::Dim.name()));
-    address->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    m_players = new QLabel(QStringLiteral("—"), server);
-    m_players->setFont(theme::ui(12, QFont::Medium));
-    m_players->setStyleSheet(QStringLiteral("color:%1;").arg(theme::Muted.name()));
-    auto* dot = new QLabel(QStringLiteral("·"), server);
-    dot->setStyleSheet(QStringLiteral("color:#3A4757;"));
-    serverMeta->addWidget(address);
-    serverMeta->addWidget(dot);
-    serverMeta->addWidget(m_players);
-    serverMeta->addStretch(1);
-    serverLayout->addLayout(serverMeta);
-    serverLayout->addStretch(1);
-
-    auto* telegram = button(tr("Telegram"), server, Button::Ghost, theme::Icon::Telegram, true);
-    telegram->setFixedHeight(32);
-    connect(telegram, &QPushButton::clicked, this, [] { QDesktopServices::openUrl(QUrl(TelegramUrl)); });
-    serverLayout->addWidget(telegram, 0, Qt::AlignLeft);
-    cards->addWidget(server, 1);
-
-    auto* account = new Card(Card::Flat, content);
-    auto* accountLayout = new QVBoxLayout(account);
-    accountLayout->setContentsMargins(18, 16, 18, 16);
-    accountLayout->setSpacing(8);
-    accountLayout->addWidget(textLabel(tr("Аккаунт"), 13, QFont::DemiBold, theme::Text, account));
-    m_homeAccount = textLabel(tr("Вход не выполнен"), 14, QFont::Medium, theme::Text, account);
-    accountLayout->addWidget(m_homeAccount);
-    m_homeAccountNote = textLabel(tr("Telegram · @killberriesbot"), 12, QFont::Normal, theme::Dim, account);
-    accountLayout->addWidget(m_homeAccountNote);
-    accountLayout->addStretch(1);
-    auto* openAccount = button(tr("Открыть"), account, Button::Ghost, theme::Icon::Chevron, true);
-    openAccount->setFixedHeight(32);
-    connect(openAccount, &QPushButton::clicked, this, [this] { goToPage(1); });
-    accountLayout->addWidget(openAccount, 0, Qt::AlignLeft);
-    cards->addWidget(account, 1);
-
-    auto* build = new Card(Card::Flat, content);
-    auto* buildLayout = new QVBoxLayout(build);
-    buildLayout->setContentsMargins(18, 16, 18, 16);
-    buildLayout->setSpacing(8);
-    buildLayout->addWidget(textLabel(tr("Сборка"), 13, QFont::DemiBold, theme::Text, build));
-    buildLayout->addWidget(textLabel(tr("%1 модов · русский перевод · шейдеры").arg(Tweaks::modCount()), 14,
-                                     QFont::Medium, theme::Text, build));
-    buildLayout->addWidget(textLabel(tr("Обновляется при запуске, твои конфиги не трогает."), 12, QFont::Normal,
-                                     theme::Dim, build));
-    buildLayout->addStretch(1);
-    auto* buildRow = new QHBoxLayout;
-    buildRow->setSpacing(6);
-    auto* site = button(tr("Сайт"), build, Button::Ghost, theme::Icon::Globe, true);
-    site->setFixedHeight(32);
-    connect(site, &QPushButton::clicked, this, [] { QDesktopServices::openUrl(QUrl(SiteUrl)); });
-    auto* releases = button(tr("Релизы"), build, Button::Ghost, theme::Icon::Download, true);
-    releases->setFixedHeight(32);
-    connect(releases, &QPushButton::clicked, this, [] { QDesktopServices::openUrl(QUrl(ReleasesUrl)); });
-    buildRow->addWidget(site);
-    buildRow->addWidget(releases);
-    buildRow->addStretch(1);
-    buildLayout->addLayout(buildRow);
-    cards->addWidget(build, 1);
-
-    layout->addLayout(cards);
-
-    // -------------------------------------------------------------- how to
-    auto* how = new Card(Card::Flat, content);
-    auto* howLayout = new QVBoxLayout(how);
-    howLayout->setContentsMargins(22, 18, 22, 20);
-    howLayout->setSpacing(14);
-    howLayout->addWidget(sectionTitle(tr("Первые шаги"), how));
-    howLayout->addWidget(stepsRow(how, {
-                                           { tr("Вход"), tr("Введи ник и нажми Start в Telegram-боте.") },
-                                           { tr("Сборка"), tr("Скачается сама — качать моды вручную не нужно.") },
-                                           { tr("Игра"), tr("Нажми «Играть»: сервер уже подставлен.") },
-                                       }));
-    layout->addWidget(how);
+    auto* links = new Card(Card::Flat, content);
+    auto* linksRow = new QHBoxLayout(links);
+    linksRow->setContentsMargins(20, 14, 20, 14);
+    linksRow->setSpacing(10);
+    linksRow->addWidget(art(links, QStringLiteral("confetti_dragee"), 22), 0, Qt::AlignVCenter);
+    linksRow->addWidget(textLabel(QStringLiteral("BerryTrip"), 13, QFont::DemiBold, theme::Text, links), 0,
+                        Qt::AlignVCenter);
+    linksRow->addStretch(1);
+    const auto addLink = [&](theme::Icon icon, const QString& label, const QString& url) {
+        auto* b = button(label, links, Button::Ghost, icon, true);
+        b->setFixedHeight(34);
+        connect(b, &QPushButton::clicked, this, [url] { QDesktopServices::openUrl(QUrl(url)); });
+        linksRow->addWidget(b);
+    };
+    addLink(theme::Icon::Telegram, tr("Канал"), QString::fromLatin1(ChannelUrl));
+    addLink(theme::Icon::Telegram, tr("Чат"), QString::fromLatin1(ChatUrl));
+    addLink(theme::Icon::Globe, tr("Сайт"), QString::fromLatin1(SiteUrl));
+    layout->addWidget(links);
     layout->addStretch(1);
 
-    return page(content);
-}
-
-QWidget* Panel::buildAccount()
-{
-    auto* content = new QWidget;
-    auto* layout = new QVBoxLayout(content);
-    layout->setContentsMargins(30, 26, 30, 26);
-    layout->setSpacing(18);
-
-    layout->addWidget(pageHeader(content, tr("Аккаунт"),
-                                 tr("Вход только через Telegram-бота: ни Microsoft, ни лицензия не нужны.")));
-
-    auto* columns = new QHBoxLayout;
-    columns->setSpacing(16);
-
-    auto* loginCard = new Card(Card::Flat, content);
-    auto* loginLayout = new QVBoxLayout(loginCard);
-    loginLayout->setContentsMargins(24, 20, 24, 20);
-    loginLayout->setSpacing(0);
-
-    auto* loginHead = new QHBoxLayout;
-    loginHead->setSpacing(12);
-    loginHead->addWidget(iconBadge(loginCard, theme::Icon::Telegram, theme::Telegram), 0, Qt::AlignVCenter);
-    auto* loginHeadText = new QVBoxLayout;
-    loginHeadText->setSpacing(2);
-    loginHeadText->addWidget(textLabel(tr("Вход через Telegram"), 15, QFont::DemiBold, theme::Text, loginCard));
-    loginHeadText->addWidget(textLabel(tr("Одна кнопка Start — и ник в вайтлисте."), 12, QFont::Normal,
-                                       theme::Dim, loginCard));
-    loginHead->addLayout(loginHeadText, 1);
-    loginLayout->addLayout(loginHead);
-
-    loginLayout->addSpacing(20);
-    loginLayout->addWidget(textLabel(tr("Ник в Minecraft"), 12, QFont::Medium, theme::Muted, loginCard));
-    loginLayout->addSpacing(6);
-
-    auto* nickRow = new QHBoxLayout;
-    nickRow->setSpacing(10);
-    m_nick = new QLineEdit(loginCard);
-    m_nick->setPlaceholderText(tr("3–16 символов: латиница, цифры, _"));
-    m_nick->setMinimumHeight(42);
-    m_nick->setFont(theme::ui(14));
-    nickRow->addWidget(m_nick, 1);
-
-    auto* loginButton = button(tr("Войти"), loginCard, Button::Primary);
-    loginButton->setIconPainter(theme::paintTelegram);
-    loginButton->setMinimumWidth(150);
-    loginButton->setFixedHeight(42);
-    m_login = loginButton;
-    connect(m_login, &QPushButton::clicked, this, &Panel::onAuthClicked);
-    nickRow->addWidget(m_login, 0);
-    loginLayout->addLayout(nickRow);
-
-    loginLayout->addSpacing(14);
-    m_authStatus = new QLabel(loginCard);
-    m_authStatus->setWordWrap(true);
-    m_authStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    setStatusLabel(m_authStatus, tr("Введи ник и подтверди вход в боте."), theme::Dim);
-    loginLayout->addWidget(m_authStatus);
-
-    loginLayout->addSpacing(16);
-    loginLayout->addWidget(divider(loginCard));
-    loginLayout->addSpacing(14);
-
-    auto* secondary = new QHBoxLayout;
-    secondary->setSpacing(8);
-    m_openTelegram = button(tr("Скопировать ссылку"), loginCard, Button::Ghost, theme::Icon::Copy, true);
-    connect(m_openTelegram, &QPushButton::clicked, this, [this] {
-        const QString link = m_auth->pendingLink();
-        if (link.isEmpty()) {
-            setStatusLabel(m_authStatus, tr("Ссылка ещё не получена — начни вход заново."), theme::Warn);
-            return;
-        }
-        QApplication::clipboard()->setText(link);
-        setStatusLabel(m_authStatus, tr("Ссылка скопирована — открой её в Telegram."), theme::Ok);
-    });
-    m_openTelegram->hide();
-    m_logout = button(tr("Выйти"), loginCard, Button::GhostDanger, theme::Icon::Logout, true);
-    connect(m_logout, &QPushButton::clicked, this, [this] {
-        m_auth->logout();
-        refreshAuth();
-    });
-    secondary->addWidget(m_openTelegram);
-    secondary->addWidget(m_logout);
-    secondary->addStretch(1);
-    loginLayout->addLayout(secondary);
-
-    auto* leftColumn = new QVBoxLayout;
-    leftColumn->setSpacing(16);
-    leftColumn->addWidget(loginCard);
-    columns->addLayout(leftColumn, 1);
-
-    auto* tipsColumn = new QVBoxLayout;
-    tipsColumn->setSpacing(16);
-
-    auto* tips = new Card(Card::Flat, content);
-    tips->setFixedWidth(332);
-    auto* tipsLayout = new QVBoxLayout(tips);
-    tipsLayout->setContentsMargins(20, 18, 20, 18);
-    tipsLayout->setSpacing(16);
-    tipsLayout->addWidget(sectionTitle(tr("Как это работает"), tips));
-    tipsLayout->addWidget(bulletRow(tips, theme::Icon::Shield, tr("Вайтлист по нику"),
-                                    tr("Зайти сможет только тот, кто подтвердил вход.")));
-    tipsLayout->addWidget(bulletRow(tips, theme::Icon::Key, tr("Сессия на 30 дней"),
-                                    tr("Потом бот попросит новый Start.")));
-    tipsLayout->addWidget(bulletRow(tips, theme::Icon::Clock, tr("Первый вход — до минуты"),
-                                    tr("Сервер добавляет ник в вайтлист не сразу.")));
-    tipsLayout->addStretch(1);
-    tipsLayout->addWidget(divider(tips));
-    tipsLayout->addWidget(textLabel(QStringLiteral("@killberriesbot"), 13, QFont::DemiBold, theme::Text, tips));
-    auto* openBot = button(tr("Открыть бота"), tips, Button::Secondary, theme::Icon::Telegram, true);
-    connect(openBot, &QPushButton::clicked, this, [] { QDesktopServices::openUrl(QUrl(TelegramUrl)); });
-    tipsLayout->addWidget(openBot);
-    tipsColumn->addWidget(tips);
-    tipsColumn->addStretch(1);
-
-    auto* steps = new Card(Card::Flat, content);
-    auto* stepsLayout = new QVBoxLayout(steps);
-    stepsLayout->setContentsMargins(22, 18, 22, 20);
-    stepsLayout->setSpacing(14);
-    stepsLayout->addWidget(sectionTitle(tr("Вход за три шага"), steps));
-    stepsLayout->addWidget(stepsRow(steps, {
-                                               { tr("Ник"), tr("Введи тот же ник, что и в игре.") },
-                                               { tr("Telegram"), tr("Лаунчер откроет бота, нажми Start.") },
-                                               { tr("Готово"), tr("Кнопка «Играть» станет активной.") },
-                                           }));
-    leftColumn->addWidget(steps);
-    leftColumn->addStretch(1);
-
-    columns->addLayout(tipsColumn, 0);
-    layout->addLayout(columns);
-    layout->addStretch(1);
     return page(content);
 }
 
@@ -1809,8 +1647,7 @@ QWidget* Panel::buildSkins()
     layout->setContentsMargins(30, 26, 30, 26);
     layout->setSpacing(16);
 
-    layout->addWidget(pageHeader(content, tr("Скины"),
-                                 tr("Скин ставится прямо в библиотеку Quick Skin — в игре он появится сразу.")));
+    layout->addWidget(pageHeader(content, tr("Скины"), QString()));
 
     auto* modelCard = new Card(Card::Flat, content);
     auto* modelLayout = new QHBoxLayout(modelCard);
@@ -1837,19 +1674,19 @@ QWidget* Panel::buildSkins()
     m_modelClassic = addModel(tr("Классическая"), QStringLiteral("classic"));
     m_modelSlim = addModel(tr("Тонкая"), QStringLiteral("slim"));
     modelLayout->addStretch(1);
+    modelLayout->addWidget(art(modelCard, QStringLiteral("ghost_sweet"), 24), 0, Qt::AlignVCenter);
     layout->addWidget(modelCard);
 
     auto* columns = new QHBoxLayout;
     columns->setSpacing(16);
 
     auto* previewCard = new Card(Card::Flat, content);
-    previewCard->setFixedWidth(248);
+    previewCard->setFixedWidth(360);
     auto* previewLayout = new QVBoxLayout(previewCard);
     previewLayout->setContentsMargins(14, 14, 14, 14);
     previewLayout->setSpacing(8);
-    previewLayout->addWidget(textLabel(tr("Предпросмотр"), 13, QFont::DemiBold, theme::Text, previewCard));
     m_skinPagePreview = new Skin3D(previewCard);
-    m_skinPagePreview->setMinimumHeight(300);
+    m_skinPagePreview->setMinimumHeight(460);
     m_skinPagePreview->setToolTip(tr("Крути модель мышью, двойной клик — сброс"));
     m_skinPagePreview->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     previewLayout->addWidget(m_skinPagePreview, 1);
@@ -1861,7 +1698,7 @@ QWidget* Panel::buildSkins()
     skinLayout->setSpacing(10);
     auto* skinHead = new QHBoxLayout;
     skinHead->setSpacing(8);
-    skinHead->addWidget(textLabel(tr("Библиотека"), 13, QFont::DemiBold, theme::Text, skinCard), 0,
+    skinHead->addWidget(textLabel(tr("Скины"), 13, QFont::DemiBold, theme::Text, skinCard), 0,
                         Qt::AlignVCenter);
     skinHead->addStretch(1);
     auto* pickSkin = button(tr("Файл"), skinCard, Button::Ghost, theme::Icon::Folder, true);
@@ -1887,8 +1724,6 @@ QWidget* Panel::buildSkins()
     capeLayout->setContentsMargins(18, 16, 18, 16);
     capeLayout->setSpacing(10);
     capeLayout->addWidget(textLabel(tr("Плащи"), 13, QFont::DemiBold, theme::Text, capeCard));
-    m_capeName = textLabel(tr("Плащ выключен"), 12, QFont::Normal, theme::Dim, capeCard);
-    capeLayout->addWidget(m_capeName);
 
     auto* capeButtons = new QHBoxLayout;
     capeButtons->setSpacing(6);
@@ -1908,7 +1743,7 @@ QWidget* Panel::buildSkins()
             setStatusLabel(m_skinStatus, error, theme::Err);
             return;
         }
-        setStatusLabel(m_skinStatus, tr("Плащ включён: %1").arg(item->text().mid(2)), theme::Ok);
+        setStatusLabel(m_skinStatus, tr("Плащ включён."), theme::Ok);
         refreshSkins();
     });
     auto* clearCape = button(QString(), capeCard, Button::IconOnly, theme::Icon::Trash, true);
@@ -1947,7 +1782,6 @@ QWidget* Panel::buildSkins()
 
     return page(content);
 }
-
 QString Panel::modelValue() const
 {
     return Skins::model();
@@ -1995,12 +1829,6 @@ void Panel::refreshSkins()
 
     const QString current = Skins::currentSkin();
     refreshSkinPreview(current);
-    if (m_skinName)
-        m_skinName->setText(current.isEmpty() ? tr("Скин не выбран") : QFileInfo(current).fileName());
-
-    const QString cape = Skins::currentCape();
-    if (m_capeName)
-        m_capeName->setText(cape.isEmpty() ? tr("Плащ выключен") : tr("Активен: %1").arg(QFileInfo(cape).fileName()));
 
     if (available.isEmpty())
         setStatusLabel(m_skinStatus, tr("Quick Skin готов: изменения видны игре без перезапуска лаунчера."), theme::Ok);
@@ -2034,7 +1862,7 @@ QWidget* Panel::buildSettings()
     layout->setContentsMargins(30, 26, 30, 26);
     layout->setSpacing(16);
 
-    layout->addWidget(pageHeader(content, tr("Настройки"), tr("Моды, графика, память и Java. Применяется сразу.")));
+    layout->addWidget(pageHeader(content, tr("Настройки"), QString()));
 
     auto* columns = new QHBoxLayout;
     columns->setSpacing(16);
@@ -2042,10 +1870,33 @@ QWidget* Panel::buildSettings()
     auto* left = new QVBoxLayout;
     left->setSpacing(16);
 
+    auto* graphics = new Card(Card::Flat, content);
+    auto* graphicsLayout = new QVBoxLayout(graphics);
+    graphicsLayout->setContentsMargins(20, 18, 20, 18);
+    graphicsLayout->setSpacing(10);
+    graphicsLayout->addWidget(sectionTitle(tr("Графика"), graphics));
+    m_packs = new Switch(tr("Ресурспаки"), graphics);
+    m_shaders = new Switch(tr("Шейдеры"), graphics);
+    connect(m_packs, &QCheckBox::toggled, this, [this](bool on) {
+        if (m_loading)
+            return;
+        Tweaks::setPacksEnabled(on);
+        applyTweaks(tr("Ресурспаки"));
+    });
+    connect(m_shaders, &QCheckBox::toggled, this, [this](bool on) {
+        if (m_loading)
+            return;
+        Tweaks::setShadersEnabled(on);
+        applyTweaks(tr("Шейдеры"));
+    });
+    graphicsLayout->addWidget(m_packs);
+    graphicsLayout->addWidget(m_shaders);
+    left->addWidget(graphics);
+
     auto* mods = new Card(Card::Flat, content);
     auto* modsLayout = new QVBoxLayout(mods);
     modsLayout->setContentsMargins(20, 18, 20, 18);
-    modsLayout->setSpacing(12);
+    modsLayout->setSpacing(10);
     modsLayout->addWidget(sectionTitle(tr("Моды"), mods));
 
     auto* modGrid = new QGridLayout;
@@ -2086,33 +1937,7 @@ QWidget* Panel::buildSettings()
         ++modIndex;
     }
     modsLayout->addLayout(modGrid);
-    modsLayout->addWidget(textLabel(tr("Всегда включены: JourneyMap · Emotecraft · Immersive Paintings · "
-                                       "Not Enough Animations"),
-                                    12, QFont::Normal, theme::Dim, mods));
     left->addWidget(mods);
-
-    auto* graphics = new Card(Card::Flat, content);
-    auto* graphicsLayout = new QVBoxLayout(graphics);
-    graphicsLayout->setContentsMargins(20, 18, 20, 18);
-    graphicsLayout->setSpacing(10);
-    graphicsLayout->addWidget(sectionTitle(tr("Графика"), graphics));
-    m_packs = new Switch(tr("Ресурспаки"), graphics);
-    m_shaders = new Switch(tr("Шейдеры"), graphics);
-    connect(m_packs, &QCheckBox::toggled, this, [this](bool on) {
-        if (m_loading)
-            return;
-        Tweaks::setPacksEnabled(on);
-        applyTweaks(tr("Ресурспаки"));
-    });
-    connect(m_shaders, &QCheckBox::toggled, this, [this](bool on) {
-        if (m_loading)
-            return;
-        Tweaks::setShadersEnabled(on);
-        applyTweaks(tr("Шейдеры"));
-    });
-    graphicsLayout->addWidget(m_packs);
-    graphicsLayout->addWidget(m_shaders);
-    left->addWidget(graphics);
     left->addStretch(1);
     columns->addLayout(left, 1);
 
@@ -2124,8 +1949,6 @@ QWidget* Panel::buildSettings()
     memoryLayout->setContentsMargins(20, 18, 20, 18);
     memoryLayout->setSpacing(10);
     memoryLayout->addWidget(sectionTitle(tr("Память"), memoryCard));
-    memoryLayout->addWidget(textLabel(tr("Всего в компьютере %1 ГБ").arg(totalRamGb()), 12, QFont::Normal,
-                                      theme::Dim, memoryCard));
     auto* memoryRow = new QHBoxLayout;
     memoryRow->setSpacing(8);
     auto* minus = button(QString(), memoryCard, Button::Secondary, theme::Icon::Minus, true);
@@ -2188,47 +2011,15 @@ QWidget* Panel::buildSettings()
     javaLayout->addLayout(javaRow);
     right->addWidget(javaCard);
 
-    auto* languageCard = new Card(Card::Flat, content);
-    auto* languageLayout = new QVBoxLayout(languageCard);
-    languageLayout->setContentsMargins(20, 18, 20, 18);
-    languageLayout->setSpacing(10);
-    languageLayout->addWidget(sectionTitle(tr("Язык интерфейса"), languageCard));
-    m_language = new QComboBox(languageCard);
-    m_language->setMinimumHeight(40);
-    m_language->setMaxVisibleItems(14);
-    m_language->setCursor(Qt::PointingHandCursor);
-    connect(m_language, &QComboBox::currentIndexChanged, this, [this](int) {
-        if (m_loading || !m_language)
-            return;
-        auto* translations = APPLICATION->translations();
-        const QString key = m_language->currentData().toString();
-        if (key.isEmpty()) {
-            APPLICATION->settings()->set(QStringLiteral("UseSystemLocale"), true);
-            if (translations)
-                translations->selectLanguage(QLocale::system().name());
-            m_settingsStatus->setText(tr("Язык: как в системе. Применится после перезапуска."));
-            return;
-        }
-        if (!translations)
-            return;
-        APPLICATION->settings()->set(QStringLiteral("UseSystemLocale"), false);
-        translations->selectLanguage(key);
-        translations->updateLanguage(key);
-        m_settingsStatus->setText(tr("Язык сохранён. Применится после перезапуска."));
-    });
-    languageLayout->addWidget(m_language);
-    m_languageHint = textLabel(QString(), 12, QFont::Normal, theme::Dim, languageCard);
-    languageLayout->addWidget(m_languageHint);
-    right->addWidget(languageCard);
-
     auto* actionsCard = new Card(Card::Flat, content);
     auto* actionsLayout = new QVBoxLayout(actionsCard);
     actionsLayout->setContentsMargins(20, 18, 20, 18);
     actionsLayout->setSpacing(10);
-    actionsLayout->addWidget(sectionTitle(tr("Действия"), actionsCard));
-    auto* apply = button(tr("Применить"), actionsCard, Button::Primary);
-    apply->setFixedHeight(38);
-    connect(apply, &QPushButton::clicked, this, [this] { applyTweaks(tr("Настройки")); });
+    auto* actionsHead = new QHBoxLayout;
+    actionsHead->addWidget(sectionTitle(tr("Сброс"), actionsCard), 0, Qt::AlignVCenter);
+    actionsHead->addStretch(1);
+    actionsHead->addWidget(art(actionsCard, QStringLiteral("earth_brownie"), 24), 0, Qt::AlignVCenter);
+    actionsLayout->addLayout(actionsHead);
     auto* reset = button(tr("Сбросить конфиги"), actionsCard, Button::GhostDanger, theme::Icon::Trash, true);
     reset->setFixedHeight(36);
     connect(reset, &QPushButton::clicked, this, [this] {
@@ -2251,8 +2042,7 @@ QWidget* Panel::buildSettings()
         m_settingsStatus->setText(tr("Конфиги сброшены. Копия: %1").arg(backup));
         startSync();
     });
-    actionsLayout->addWidget(apply);
-    actionsLayout->addWidget(reset);
+    actionsLayout->addWidget(reset, 0, Qt::AlignLeft);
     m_settingsStatus = textLabel(tr("Изменения применяются сразу."), 12, QFont::Normal, theme::Dim, actionsCard);
     actionsLayout->addWidget(m_settingsStatus);
     right->addWidget(actionsCard);
@@ -2262,13 +2052,8 @@ QWidget* Panel::buildSettings()
     layout->addLayout(columns);
     layout->addStretch(1);
 
-    if (auto* translations = APPLICATION->translations())
-        connect(translations, &QAbstractItemModel::modelReset, this, [this] { refreshLanguages(false); });
-    refreshLanguages(!m_shot);
-
     return page(content);
 }
-
 QWidget* Panel::buildDiagnostics()
 {
     auto* content = new QWidget;
@@ -2276,16 +2061,15 @@ QWidget* Panel::buildDiagnostics()
     layout->setContentsMargins(30, 26, 30, 26);
     layout->setSpacing(16);
 
-    layout->addWidget(pageHeader(content, tr("Диагностика"),
-                                 tr("Всё, что нужно, чтобы понять, почему игра не запускается.")));
+    layout->addWidget(pageHeader(content, tr("Диагностика"), QString()));
 
     auto* status = new Card(Card::Flat, content);
     auto* statusLayout = new QVBoxLayout(status);
     statusLayout->setContentsMargins(22, 8, 22, 8);
     statusLayout->setSpacing(0);
 
-    const QStringList keys{ tr("Лаунчер"), tr("Экземпляр"), tr("Java"), tr("Моды"),
-                            tr("Сборка"), tr("Память"), tr("Диск") };
+    const QStringList keys{ tr("Лаунчер"), tr("Экземпляр"), tr("Java"), tr("Моды"), tr("Память"),
+                            tr("Диск") };
     for (int i = 0; i < keys.size(); ++i) {
         auto* row = new QWidget(status);
         auto* rowLayout = new QHBoxLayout(row);
@@ -2321,10 +2105,10 @@ QWidget* Panel::buildDiagnostics()
     });
     auto* copy = button(tr("Скопировать отчёт"), content, Button::Primary, theme::Icon::Copy, true);
     connect(copy, &QPushButton::clicked, this, [this] {
-        const QStringList keys{ tr("Лаунчер"), tr("Экземпляр"), tr("Java"), tr("Моды"),
-                                tr("Сборка"), tr("Память"), tr("Диск") };
+        const QStringList keys{ tr("Лаунчер"), tr("Экземпляр"), tr("Java"), tr("Моды"), tr("Память"),
+                                tr("Диск") };
         QStringList report;
-        report << QStringLiteral("BerryTrip %1 · Minecraft 1.21.1 · NeoForge 21.1.267").arg(Config::version());
+        report << QStringLiteral("BerryTrip %1").arg(Config::version());
         for (int i = 0; i < keys.size() && i < m_diagValues.size(); ++i)
             report << QStringLiteral("%1: %2").arg(keys.at(i), m_diagValues.at(i)->text());
         QApplication::clipboard()->setText(report.join(QLatin1Char('\n')));
@@ -2345,7 +2129,6 @@ QWidget* Panel::buildDiagnostics()
 
     return page(content);
 }
-
 QWidget* Panel::buildAbout()
 {
     auto* content = new QWidget;
@@ -2353,8 +2136,7 @@ QWidget* Panel::buildAbout()
     layout->setContentsMargins(30, 26, 30, 26);
     layout->setSpacing(16);
 
-    layout->addWidget(pageHeader(content, tr("О лаунчере"),
-                                 tr("Неофициальный форк Prism Launcher для сборки BerryTrip.")));
+    layout->addWidget(pageHeader(content, tr("О лаунчере"), QString()));
 
     auto* head = new Card(Card::Flat, content);
     auto* headRow = new QHBoxLayout(head);
@@ -2370,18 +2152,15 @@ QWidget* Panel::buildAbout()
     auto* text = new QVBoxLayout;
     text->setSpacing(4);
     text->addWidget(textLabel(QStringLiteral("BerryTrip"), 20, QFont::DemiBold, theme::Text, head));
-    text->addWidget(textLabel(PackLine, 12, QFont::Normal, theme::Dim, head));
-    auto* chips = new QHBoxLayout;
-    chips->setSpacing(8);
-    chips->addWidget(textLabel(tr("Версия %1").arg(Config::version()), 12, QFont::Medium, theme::Muted, head), 0,
-                     Qt::AlignVCenter);
-    auto* freeChip = new QLabel(head);
-    setPill(freeChip, tr("Без Microsoft"), ToneOk);
-    chips->addWidget(freeChip, 0, Qt::AlignVCenter);
-    chips->addStretch(1);
-    text->addSpacing(4);
-    text->addLayout(chips);
+    text->addWidget(textLabel(tr("Версия %1").arg(Config::version()), 12, QFont::Normal, theme::Dim, head));
     headRow->addLayout(text, 1);
+
+    auto* artRow = new QHBoxLayout;
+    artRow->setSpacing(6);
+    artRow->addWidget(art(head, QStringLiteral("creeper_candy"), 28));
+    artRow->addWidget(art(head, QStringLiteral("slime_jelly"), 28));
+    artRow->addWidget(art(head, QStringLiteral("spider_sweet"), 28));
+    headRow->addLayout(artRow, 0);
     layout->addWidget(head);
 
     auto* columns = new QHBoxLayout;
@@ -2400,9 +2179,9 @@ QWidget* Panel::buildAbout()
         connect(b, &QPushButton::clicked, this, [url] { QDesktopServices::openUrl(QUrl(url)); });
         linksLayout->addWidget(b);
     };
-    addLink(theme::Icon::Globe, tr("Сайт сборки"), QString::fromLatin1(SiteUrl));
-    addLink(theme::Icon::Telegram, tr("Telegram-бот"), QString::fromLatin1(TelegramUrl));
-    addLink(theme::Icon::Download, tr("Релизы лаунчера"), QString::fromLatin1(ReleasesUrl));
+    addLink(theme::Icon::Telegram, tr("Канал"), QString::fromLatin1(ChannelUrl));
+    addLink(theme::Icon::Telegram, tr("Чат"), QString::fromLatin1(ChatUrl));
+    addLink(theme::Icon::Globe, tr("Сайт"), QString::fromLatin1(SiteUrl));
     addLink(theme::Icon::External, tr("Исходники (GPL-3.0)"), QString::fromLatin1(SourcesUrl));
     addLink(theme::Icon::External, tr("Prism Launcher — оригинал"), QString::fromLatin1(UpstreamUrl));
     links->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
@@ -2425,8 +2204,7 @@ QWidget* Panel::buildAbout()
     m_aboutUpdate->hide();
     connect(m_aboutUpdate, &QPushButton::clicked, this, &Panel::installUpdate);
     updateLayout->addWidget(m_aboutUpdate, 0, Qt::AlignLeft);
-    m_aboutStatus = textLabel(tr("Сборка обновляется сама при запуске."), 12, QFont::Normal, theme::Dim,
-                              updateCard);
+    m_aboutStatus = textLabel(QString(), 12, QFont::Normal, theme::Dim, updateCard);
     updateLayout->addWidget(m_aboutStatus);
     right->addWidget(updateCard);
 
@@ -2451,7 +2229,6 @@ QWidget* Panel::buildAbout()
 
     return page(content);
 }
-
 bool Panel::signedIn() const
 {
     return m_auth && m_auth->tokenState() == TelegramAuth::TokenState::Ok;
@@ -2462,16 +2239,16 @@ void Panel::goToPage(int index)
     m_pages->setCurrentIndex(index);
     if (m_nav && m_nav->button(index))
         m_nav->button(index)->setChecked(true);
-    if (index == 1)
+    if (index == 0) {
         refreshAuth();
-    if (index == 2)
+        if (m_nick && !signedIn())
+            m_nick->setFocus();
+    }
+    if (index == 1)
         refreshSkins();
     if (index == 3)
-        refreshLanguages(false);
-    if (index == 4)
         refreshDiagnostics();
 }
-
 void Panel::refreshAuth()
 {
     const auto state = m_auth->tokenState();
@@ -2479,8 +2256,6 @@ void Panel::refreshAuth()
     const QString nick = m_auth->tokenNick().isEmpty() ? m_auth->nick() : m_auth->tokenNick();
 
     if (state == TelegramAuth::TokenState::Ok) {
-        m_homeAccount->setText(nick);
-        m_homeAccountNote->setText(tr("вход выполнен"));
         m_login->setText(tr("Войти заново"));
         m_logout->setVisible(true);
         if (m_navAccountName)
@@ -2488,8 +2263,6 @@ void Panel::refreshAuth()
         if (m_navAccountState)
             m_navAccountState->setText(tr("вход выполнен"));
     } else {
-        m_homeAccount->setText(pending ? tr("Подтверждение…") : tr("Вход не выполнен"));
-        m_homeAccountNote->setText(tr("Telegram · @killberriesbot"));
         m_login->setText(tr("Войти"));
         m_logout->setVisible(pending);
         if (m_navAccountName)
@@ -2545,25 +2318,29 @@ void Panel::refreshLaunch()
     if (!m_instance) {
         if (m_play)
             m_play->setEnabled(false);
+        if (m_join)
+            m_join->setEnabled(false);
         return;
     }
 
     const bool running = m_instance->isRunning();
+    const bool ready = m_syncFinished && signedIn();
     m_play->setText(running ? tr("Запущено") : tr("Играть"));
-    m_play->setEnabled(!running && m_syncFinished && signedIn());
+    m_play->setEnabled(!running && ready);
+    if (m_join)
+        m_join->setEnabled(!running && ready && !m_servers.isEmpty());
 
     if (!m_chip)
         return;
     if (running)
         setPill(m_chip, tr("Игра запущена"), ToneAccent);
-    else if (m_syncFinished && signedIn())
+    else if (ready)
         setPill(m_chip, tr("Готово к игре"), ToneOk);
     else if (!signedIn())
         setPill(m_chip, tr("Нужен вход"), ToneWarn);
     else
         setPill(m_chip, tr("Обновляю сборку"), ToneMuted);
 }
-
 void Panel::startSync()
 {
     if (m_sync && m_sync->isRunning())
@@ -2630,9 +2407,13 @@ void Panel::startSync()
 
 void Panel::startPing()
 {
-    m_ping->query(Config::serverHost(), Config::serverPort());
+    for (int i = 0; i < m_serverPings.size() && i < m_servers.size(); ++i) {
+        ServerPing* ping = m_serverPings.at(i);
+        if (ping->isRunning())
+            continue;
+        ping->query(m_servers.at(i).host, m_servers.at(i).port);
+    }
 }
-
 void Panel::onMemoryChanged(int gigabytes)
 {
     if (m_loading || !m_instance)
@@ -2678,12 +2459,11 @@ void Panel::refreshDiagnostics()
     const QStorageInfo storage(root);
 
     const QStringList values{
-        QStringLiteral("%1 %2 · Qt %3").arg(Config::instanceName(), Config::version(), QLatin1String(qVersion())),
+        QStringLiteral("BerryTrip %1 · Qt %2").arg(Config::version(), QLatin1String(qVersion())),
         m_instance ? QStringLiteral("%1 · модов: %2").arg(Config::instanceRoot(), QString::number(Tweaks::modCount()))
                    : tr("не создан"),
-        java.isEmpty() ? tr("автоматически (Prism)") : QDir::toNativeSeparators(java),
+        java.isEmpty() ? tr("автоматически") : QDir::toNativeSeparators(java),
         Tweaks::summary(),
-        QStringLiteral("BerryTrip · Minecraft 1.21.1 · NeoForge 21.1.267"),
         tr("%1 ГБ выделено · всего %2 ГБ").arg(memory).arg(totalRamGb()),
         tr("%1 ГБ свободно · %2").arg(humanGb(storage.bytesAvailable()), QDir::toNativeSeparators(root)),
     };
@@ -2691,7 +2471,6 @@ void Panel::refreshDiagnostics()
     for (int i = 0; i < m_diagValues.size() && i < values.size(); ++i)
         m_diagValues.at(i)->setText(values.at(i));
 }
-
 void Panel::checkUpdates()
 {
     if (!m_updater || m_updater->isDownloading())
@@ -2765,17 +2544,53 @@ void Panel::onPlay()
         return;
 
     if (!signedIn()) {
-        goToPage(1);
-        setStatusLabel(m_authStatus, tr("Сначала войди через Telegram-бота."), theme::Warn);
+        goToPage(0);
+        if (m_nick)
+            m_nick->setFocus();
+        setStatusLabel(m_authStatus, tr("Сначала войди: ник и кнопка «Войти»."), theme::Warn);
+        return;
+    }
+
+    if (!m_syncFinished) {
+        notice(tr("Сборка ещё обновляется — подожди немного."));
         return;
     }
 
     Tweaks::applyAll();
-    auto target = std::make_shared<MinecraftTarget>(MinecraftTarget::parse(Config::serverAddress(), false));
-    if (!APPLICATION->launch(m_instance, LaunchMode::Normal, target))
+    // Plain launch: the player lands in the main menu, not on the server.
+    if (!APPLICATION->launch(m_instance, LaunchMode::Normal))
         notice(tr("Запуск не удался — проверь аккаунт и Java."));
 }
 
+void Panel::onJoin()
+{
+    if (!m_instance || m_instance->isRunning())
+        return;
+
+    if (!signedIn()) {
+        goToPage(0);
+        if (m_nick)
+            m_nick->setFocus();
+        setStatusLabel(m_authStatus, tr("Сначала войди: ник и кнопка «Войти»."), theme::Warn);
+        return;
+    }
+
+    if (!m_syncFinished) {
+        notice(tr("Сборка ещё обновляется — подожди немного."));
+        return;
+    }
+
+    const int index = m_server ? m_server->currentData().toInt() : -1;
+    if (index < 0 || index >= m_servers.size()) {
+        notice(tr("Выбери сервер в списке."));
+        return;
+    }
+
+    Tweaks::applyAll();
+    auto target = std::make_shared<MinecraftTarget>(MinecraftTarget::parse(m_servers.at(index).address(), false));
+    if (!APPLICATION->launch(m_instance, LaunchMode::Normal, target))
+        notice(tr("Запуск не удался — проверь аккаунт и Java."));
+}
 void Panel::pickSkin()
 {
     const QString file = QFileDialog::getOpenFileName(this, tr("Скин для Quick Skin"), QString(),

@@ -1208,6 +1208,8 @@ if(BERRY_SOLO)
         berry/BerryUpdater.cpp
         berry/BerryPing.h
         berry/BerryPing.cpp
+        berry/BerryServers.h
+        berry/BerryServers.cpp
         berry/BerrySkin3D.h
         berry/BerrySkin3D.cpp
         berry/BerrySkin.h

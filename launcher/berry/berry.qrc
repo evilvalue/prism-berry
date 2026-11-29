@@ -8,5 +8,13 @@
         <file alias="berry.png">resources/berry.png</file>
         <file alias="check.png">resources/check.png</file>
         <file alias="pattern.png">resources/pattern.png</file>
+        <file alias="art/confetti_dragee.png">resources/art/confetti_dragee.png</file>
+        <file alias="art/creeper_candy.png">resources/art/creeper_candy.png</file>
+        <file alias="art/earth_brownie.png">resources/art/earth_brownie.png</file>
+        <file alias="art/emerald_candy.png">resources/art/emerald_candy.png</file>
+        <file alias="art/ghost_sweet.png">resources/art/ghost_sweet.png</file>
+        <file alias="art/marshmallow_ghast.png">resources/art/marshmallow_ghast.png</file>
+        <file alias="art/slime_jelly.png">resources/art/slime_jelly.png</file>
+        <file alias="art/spider_sweet.png">resources/art/spider_sweet.png</file>
     </qresource>
 </RCC>
