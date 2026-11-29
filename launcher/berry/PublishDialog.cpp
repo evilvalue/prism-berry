@@ -14,6 +14,8 @@
 #include "minecraft/MinecraftInstance.h"
 
 #include <QCheckBox>
+#include <QColor>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -32,6 +34,7 @@
 #include <QSaveFile>
 #include <QScrollBar>
 #include <QSet>
+#include <QTabWidget>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -55,6 +58,27 @@ QString humanSize(qint64 bytes)
     if (bytes >= 1024LL * 1024LL)
         return QStringLiteral("%1 МБ").arg(bytes / 1048576.0, 0, 'f', 1);
     return QStringLiteral("%1 КБ").arg(bytes / 1024.0, 0, 'f', 0);
+}
+
+/// MD5 of a file, used to tell a real content change from a copied copy.
+QString fileDigest(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return QString();
+    QCryptographicHash hash(QCryptographicHash::Md5);
+    if (!hash.addData(&file))
+        return QString();
+    return QString::fromLatin1(hash.result().toHex());
+}
+
+bool sameContent(const QString& left, const QString& right)
+{
+    const QFileInfo a(left);
+    const QFileInfo b(right);
+    if (!a.isFile() || !b.isFile() || a.size() != b.size())
+        return false;
+    return fileDigest(left) == fileDigest(right);
 }
 
 bool isHiddenPath(const QString& path)
@@ -344,52 +368,15 @@ void PublishDialog::buildUi()
     body->addWidget(m_side);
 
     auto* right = new QVBoxLayout();
-    right->setSpacing(8);
+    right->setSpacing(10);
 
-    auto* searchRow = new QHBoxLayout();
-    m_search = new QLineEdit(this);
-    m_search->setPlaceholderText(tr("Поиск по файлам…"));
-    m_search->setClearButtonEnabled(true);
-    searchRow->addWidget(m_search, 1);
-    m_all = new QPushButton(tr("Выбрать всё"), this);
-    m_none = new QPushButton(tr("Снять всё"), this);
-    searchRow->addWidget(m_all);
-    searchRow->addWidget(m_none);
-    right->addLayout(searchRow);
-
-    m_count = new QLabel(this);
-    m_count->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
-    right->addWidget(m_count);
-
-    m_tree = new QTreeWidget(this);
-    m_tree->setColumnCount(4);
-    m_tree->setHeaderLabels({ tr("Файл"), tr("Источник"), tr("Размер / сторона"), tr("Путь") });
-    m_tree->setRootIsDecorated(false);
-    m_tree->setUniformRowHeights(true);
-    m_tree->setAlternatingRowColors(true);
-    m_tree->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_tree->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    m_tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    m_tree->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    m_tree->header()->setSectionResizeMode(3, QHeaderView::Stretch);
-    right->addWidget(m_tree, 1);
-
-    m_details = new QLabel(this);
-    m_details->setWordWrap(true);
-    m_details->setTextFormat(Qt::RichText);
-    m_details->setMinimumHeight(38);
-    m_details->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
-    right->addWidget(m_details);
-
-    m_hint = new QLabel(this);
-    m_hint->setWordWrap(true);
-    m_hint->hide();
-    right->addWidget(m_hint);
-
-    m_confirm = new QCheckBox(tr("Понимаю: снятые моды исчезнут у всех игроков"), this);
-    m_confirm->hide();
-    right->addWidget(m_confirm);
+    // Two views of the same selection: the list to tick files in, and a plain
+    // preview of what the publish will add, change and delete.
+    m_tabs = new QTabWidget(this);
+    m_tabs->setDocumentMode(true);
+    m_tabs->addTab(buildFilesPage(), tr("Файлы"));
+    m_tabs->addTab(buildPreviewPage(), tr("Предпросмотр"));
+    right->addWidget(m_tabs, 1);
 
     auto* footer = new QHBoxLayout();
     footer->addStretch(1);
@@ -403,8 +390,17 @@ void PublishDialog::buildUi()
     body->addLayout(right, 1);
     root->addLayout(body, 1);
 
-    connect(m_side, &QListWidget::currentRowChanged, this, [this] { populate(); });
+    connect(m_side, &QListWidget::currentRowChanged, this, [this] {
+        // The sidebar filters the file list, so it brings that tab forward.
+        if (m_tabs)
+            m_tabs->setCurrentIndex(0);
+        populate();
+    });
     connect(m_search, &QLineEdit::textChanged, this, [this] { populate(); });
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
+        if (index == 1)
+            buildPreview();
+    });
     connect(m_tree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* row, int column) {
         if (m_populating || column != 0 || !row)
             return;
@@ -435,6 +431,262 @@ void PublishDialog::buildUi()
     // the theme stylesheet and later layout passes, so collapse it for good.
     m_side->horizontalScrollBar()->setFixedHeight(0);
     m_side->horizontalScrollBar()->hide();
+}
+
+QWidget* PublishDialog::buildFilesPage()
+{
+    auto* page = new QWidget(this);
+    auto* layout = new QVBoxLayout(page);
+    layout->setContentsMargins(12, 12, 12, 12);
+    layout->setSpacing(8);
+
+    auto* searchRow = new QHBoxLayout();
+    m_search = new QLineEdit(page);
+    m_search->setPlaceholderText(tr("Поиск по файлам…"));
+    m_search->setClearButtonEnabled(true);
+    searchRow->addWidget(m_search, 1);
+    m_all = new QPushButton(tr("Выбрать всё"), page);
+    m_none = new QPushButton(tr("Снять всё"), page);
+    searchRow->addWidget(m_all);
+    searchRow->addWidget(m_none);
+    layout->addLayout(searchRow);
+
+    m_count = new QLabel(page);
+    m_count->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
+    layout->addWidget(m_count);
+
+    m_tree = new QTreeWidget(page);
+    m_tree->setColumnCount(4);
+    m_tree->setHeaderLabels({ tr("Файл"), tr("Источник"), tr("Размер / сторона"), tr("Путь") });
+    m_tree->setRootIsDecorated(false);
+    m_tree->setUniformRowHeights(true);
+    m_tree->setAlternatingRowColors(true);
+    m_tree->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_tree->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    m_tree->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    m_tree->header()->setSectionResizeMode(3, QHeaderView::Stretch);
+    layout->addWidget(m_tree, 1);
+
+    m_details = new QLabel(page);
+    m_details->setWordWrap(true);
+    m_details->setTextFormat(Qt::RichText);
+    m_details->setMinimumHeight(38);
+    m_details->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
+    layout->addWidget(m_details);
+
+    m_hint = new QLabel(page);
+    m_hint->setWordWrap(true);
+    m_hint->hide();
+    layout->addWidget(m_hint);
+
+    m_confirm = new QCheckBox(tr("Понимаю: снятые моды исчезнут у всех игроков"), page);
+    m_confirm->hide();
+    layout->addWidget(m_confirm);
+
+    return page;
+}
+
+QWidget* PublishDialog::buildPreviewPage()
+{
+    auto* page = new QWidget(this);
+    auto* layout = new QVBoxLayout(page);
+    layout->setContentsMargins(12, 12, 12, 12);
+    layout->setSpacing(8);
+
+    m_previewSummary = new QLabel(page);
+    m_previewSummary->setTextFormat(Qt::RichText);
+    m_previewSummary->setWordWrap(true);
+    layout->addWidget(m_previewSummary);
+
+    m_preview = new QTreeWidget(page);
+    m_preview->setColumnCount(4);
+    m_preview->setHeaderLabels({ tr("Действие"), tr("Файл"), tr("Куда"), tr("Объём") });
+    m_preview->setRootIsDecorated(false);
+    m_preview->setUniformRowHeights(true);
+    m_preview->setAlternatingRowColors(true);
+    m_preview->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_preview->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_preview->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    m_preview->header()->setSectionResizeMode(1, QHeaderView::Stretch);
+    m_preview->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    m_preview->header()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    layout->addWidget(m_preview, 1);
+
+    m_previewHint = new QLabel(page);
+    m_previewHint->setWordWrap(true);
+    layout->addWidget(m_previewHint);
+
+    return page;
+}
+
+void PublishDialog::buildPreview()
+{
+    if (!m_preview || !m_previewSummary || !m_previewHint)
+        return;
+
+    m_preview->clear();
+    const QDir pack(m_packRoot);
+    const QDir game(m_gameRoot);
+    const bool hasPack = !m_packRoot.isEmpty() && QFileInfo::exists(pack.filePath(QStringLiteral("pack.toml")));
+
+    for (auto& item : m_items) {
+        item.change = Item::Change::Same;
+        item.where.clear();
+
+        if (item.category == Mods) {
+            // Server-only mods never reach a client and the publish leaves them
+            // alone, so they have no place in a player-facing diff.
+            if (item.locked)
+                continue;
+
+            if (item.local) {
+                if (!item.selected)
+                    continue;
+                const QString packFile = pack.filePath(item.relPath);
+                if (!hasPack || !QFileInfo::exists(packFile))
+                    item.change = Item::Change::Add;
+                else if (sameContent(packFile, game.filePath(item.relPath)))
+                    item.change = Item::Change::Same;
+                else
+                    item.change = Item::Change::Update;
+                item.where = tr("Сервер + пак: скачают игроки");
+                continue;
+            }
+
+            if (!item.selected) {
+                item.change = Item::Change::Remove;
+                item.where = tr("Удалится из пака у всех игроков");
+                continue;
+            }
+
+            item.where = item.autoDownload ? tr("Пак: лаунчер скачает с %1").arg(item.source)
+                                           : tr("Пак: файл страницы сборки");
+            continue;
+        }
+
+        if (!item.selected)
+            continue;
+
+        // Emotecraft stores the icon next to the emote; both are published.
+        QStringList rels{ item.relPath };
+        if (item.category == Emotes && item.relPath.endsWith(QStringLiteral(".emotecraft"))) {
+            const QFileInfo info(item.relPath);
+            const QString icon = info.path() + QLatin1Char('/') + info.completeBaseName() + QStringLiteral(".png");
+            if (QFileInfo::exists(game.filePath(icon)))
+                rels << icon;
+        }
+
+        bool missing = false;
+        bool different = false;
+        for (const QString& rel : rels) {
+            const QString packFile = pack.filePath(rel);
+            if (!hasPack || !QFileInfo(packFile).isFile()) {
+                missing = true;
+                continue;
+            }
+            if (!sameContent(packFile, game.filePath(rel)))
+                different = true;
+        }
+
+        item.change = missing ? Item::Change::Add
+                              : (different ? Item::Change::Update : Item::Change::Same);
+        switch (item.category) {
+            case ResourcePacks:
+            case Shaders:
+            case Configs:
+            case Emotes:
+                item.where = tr("Пак + архивы новой установки");
+                break;
+            case ClientFiles:
+                item.where = tr("Пак + instance.zip");
+                break;
+            default:
+                break;
+        }
+    }
+
+    int added = 0;
+    int updated = 0;
+    int removed = 0;
+    int same = 0;
+
+    auto addRow = [&](const Item& item) {
+        QString action;
+        QColor color = theme::Dim;
+        switch (item.change) {
+            case Item::Change::Add:
+                action = tr("Добавится");
+                color = theme::Ok;
+                ++added;
+                break;
+            case Item::Change::Update:
+                action = tr("Изменится");
+                color = theme::Warn;
+                ++updated;
+                break;
+            case Item::Change::Remove:
+                action = tr("Удалится");
+                color = theme::Err;
+                ++removed;
+                break;
+            case Item::Change::Same:
+                action = tr("Без изменений");
+                break;
+        }
+        auto* row = new QTreeWidgetItem(m_preview);
+        row->setText(0, action);
+        row->setForeground(0, color);
+        row->setText(1, item.name);
+        row->setText(2, item.where);
+        row->setText(3, humanSize(item.size));
+        for (int column = 0; column < 4; ++column)
+            row->setToolTip(column, item.relPath);
+        if (item.category == Mods)
+            row->setForeground(1, item.local ? theme::Accent : theme::Text);
+    };
+
+    // Only real changes are listed: a hundred unchanged mods would bury the
+    // handful of files that actually move. Their count stays in the summary.
+    for (const auto& item : m_items) {
+        if (item.where.isEmpty())
+            continue;
+        if (item.change == Item::Change::Same) {
+            ++same;
+            continue;
+        }
+        addRow(item);
+    }
+
+    m_previewSummary->setText(tr("<span style=\"color:%1\">Добавится %2</span> · "
+                                 "<span style=\"color:%3\">Изменится %4</span> · "
+                                 "<span style=\"color:%5\">Удалится %6</span> · "
+                                 "<span style=\"color:%7\">Без изменений %8</span>")
+                                  .arg(theme::Ok.name())
+                                  .arg(added)
+                                  .arg(theme::Warn.name())
+                                  .arg(updated)
+                                  .arg(theme::Err.name())
+                                  .arg(removed)
+                                  .arg(theme::Dim.name())
+                                  .arg(same));
+
+    if (!hasPack) {
+        m_previewHint->setText(tr("Не найден пак сборки: сравнивать не с чем, всё показано как новое."));
+        m_previewHint->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Warn.name()));
+    } else if (removed > 0) {
+        m_previewHint->setText(tr("Снятые моды исчезнут у всех игроков при следующем обновлении. "
+                                  "Серверные моды остаются на сервере и клиента не касаются."));
+        m_previewHint->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Warn.name()));
+    } else if (added + updated == 0) {
+        m_previewHint->setText(tr("Публиковать нечего: выбранные файлы уже совпадают с паком."));
+        m_previewHint->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
+    } else {
+        m_previewHint->setText(tr("Пак — общий источник для игроков: они получат изменения при следующем запуске. "
+                                  "Архивы нужны только новым установкам, локальные jar дополнительно уходят на сервер."));
+        m_previewHint->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
+    }
 }
 
 void PublishDialog::populate()

@@ -1204,6 +1204,8 @@ if(BERRY_SOLO)
         berry/BerryPanel.cpp
         berry/PublishDialog.h
         berry/PublishDialog.cpp
+        berry/DevConsole.h
+        berry/DevConsole.cpp
         berry/BerryPackSync.h
         berry/BerryPackSync.cpp
         berry/BerryUpdater.h

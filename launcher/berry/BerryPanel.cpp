@@ -67,6 +67,7 @@
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QStatusBar>
+#include <QTabWidget>
 #include <QStorageInfo>
 #include <QSystemTrayIcon>
 #include <QTimer>
@@ -89,6 +90,7 @@
 #include "berry/BerryPing.h"
 #include "berry/BerryServers.h"
 #include "berry/BerrySkin.h"
+#include "berry/DevConsole.h"
 #include "berry/PublishDialog.h"
 #include "berry/BerrySkin3D.h"
 #include "berry/BerryTheme.h"
@@ -1634,7 +1636,25 @@ void Panel::capturePublish(const QString& dir)
     QCoreApplication::processEvents();
     QApplication::processEvents();
     dialog.grab().save(QDir(dir).filePath(QStringLiteral("publish.png")));
+    if (auto* tabs = dialog.findChild<QTabWidget*>()) {
+        tabs->setCurrentIndex(1);
+        QCoreApplication::processEvents();
+        QApplication::processEvents();
+        dialog.grab().save(QDir(dir).filePath(QStringLiteral("publish-preview.png")));
+    }
     dialog.close();
+}
+
+void Panel::captureDevConsole(const QString& dir)
+{
+    QDir().mkpath(dir);
+    const QString develope = developeDir();
+    DevConsole console(develope, envValue(develope, QStringLiteral("PACKWIZ_DIR")));
+    console.show();
+    QCoreApplication::processEvents();
+    QApplication::processEvents();
+    console.grab().save(QDir(dir).filePath(QStringLiteral("console.png")));
+    console.close();
 }
 
 QWidget* Panel::buildHome()
@@ -2320,10 +2340,18 @@ QWidget* Panel::buildSettings()
                               12, QFont::Normal, theme::Dim, devCard);
     devHint->setWordWrap(true);
     devLayout->addWidget(devHint);
+    auto* devRow = new QHBoxLayout();
+    devRow->setSpacing(8);
     m_devPush = button(tr("Опубликовать обновление"), devCard, Button::Primary, theme::Icon::Download, true);
     m_devPush->setFixedHeight(36);
     connect(m_devPush, &QPushButton::clicked, this, &Panel::pushInstance);
-    devLayout->addWidget(m_devPush, 0, Qt::AlignLeft);
+    devRow->addWidget(m_devPush);
+    auto* devConsole = button(tr("Консоль"), devCard, Button::Ghost, theme::Icon::Folder, true);
+    devConsole->setFixedHeight(36);
+    connect(devConsole, &QPushButton::clicked, this, &Panel::openDevConsole);
+    devRow->addWidget(devConsole);
+    devRow->addStretch(1);
+    devLayout->addLayout(devRow);
     m_devStatus = textLabel(QString(), 12, QFont::Normal, theme::Dim, devCard);
     m_devStatus->setWordWrap(true);
     devLayout->addWidget(m_devStatus);
@@ -2755,6 +2783,23 @@ void Panel::pushInstance()
         return;
 
     runPublish(QDir(dir).filePath(QStringLiteral("push.ps1")), dialog.selectionPath());
+}
+
+void Panel::openDevConsole()
+{
+    static constexpr qint64 OwnerTelegramId = 932360263LL;
+    if (!m_auth || m_auth->telegramId() != OwnerTelegramId)
+        return;
+
+    const QString dir = developeDir();
+    if (dir.isEmpty()) {
+        if (m_devStatus)
+            m_devStatus->setText(tr("Не найден develope/push.ps1 рядом с лаунчером."));
+        return;
+    }
+
+    DevConsole console(dir, envValue(dir, QStringLiteral("PACKWIZ_DIR")), this);
+    console.exec();
 }
 
 void Panel::runPublish(const QString& script, const QString& selectionPath)
@@ -3353,6 +3398,13 @@ void installSoloUi(QMainWindow* window)
         const QString dir = qEnvironmentVariable("BERRY_PUBLISH_SHOT");
         QTimer::singleShot(1500, panel, [panel, dir] {
             panel->capturePublish(dir);
+            qApp->quit();
+        });
+    }
+    if (qEnvironmentVariableIsSet("BERRY_CONSOLE_SHOT")) {
+        const QString dir = qEnvironmentVariable("BERRY_CONSOLE_SHOT");
+        QTimer::singleShot(1500, panel, [panel, dir] {
+            panel->captureDevConsole(dir);
             qApp->quit();
         });
     }

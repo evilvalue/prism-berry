@@ -19,6 +19,7 @@ class QLabel;
 class QLineEdit;
 class QListWidget;
 class QPushButton;
+class QTabWidget;
 class QTreeWidget;
 class QTreeWidgetItem;
 class MinecraftInstance;
@@ -53,6 +54,14 @@ class PublishDialog : public QDialog {
     };
 
     struct Item {
+        /// What publishing does with the file, compared against the pack.
+        enum class Change {
+            Same,
+            Add,
+            Update,
+            Remove,
+        };
+
         Category category = Mods;
         QString name;
         QString relPath;
@@ -63,9 +72,14 @@ class PublishDialog : public QDialog {
         bool autoDownload = false;
         bool local = false;
         bool locked = false;
+        Change change = Change::Same;
+        QString where;
     };
 
     void buildUi();
+    QWidget* buildFilesPage();
+    QWidget* buildPreviewPage();
+    void buildPreview();
     void scan();
     void scanMods();
     void scanResources();
@@ -89,7 +103,11 @@ class PublishDialog : public QDialog {
     QVector<Item> m_items;
 
     QListWidget* m_side = nullptr;
+    QTabWidget* m_tabs = nullptr;
     QTreeWidget* m_tree = nullptr;
+    QTreeWidget* m_preview = nullptr;
+    QLabel* m_previewSummary = nullptr;
+    QLabel* m_previewHint = nullptr;
     QLineEdit* m_search = nullptr;
     QLabel* m_count = nullptr;
     QLabel* m_hint = nullptr;

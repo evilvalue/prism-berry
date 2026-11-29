@@ -56,6 +56,7 @@ class Panel : public QWidget {
     /// when BERRY_UI_SHOT is set, so the UI can be reviewed without a display.
     void capturePages(const QString& dir);
     void capturePublish(const QString& dir);
+    void captureDevConsole(const QString& dir);
 
    protected:
     void paintEvent(QPaintEvent* event) override;
@@ -78,6 +79,7 @@ class Panel : public QWidget {
     QString developeDir() const;
     QString envValue(const QString& dir, const QString& key) const;
     void pushInstance();
+    void openDevConsole();
     void runPublish(const QString& script, const QString& selectionPath);
     void refreshDiagnostics();
     void startSync();
