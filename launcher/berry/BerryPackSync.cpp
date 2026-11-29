@@ -136,6 +136,7 @@ void PackSync::start()
     m_errors.clear();
     m_total = 0;
     m_completed = 0;
+    m_changes = 0;
     m_inFlight = 0;
     m_pendingMetafiles = 0;
     m_pendingRetries = 0;
@@ -262,6 +263,7 @@ void PackSync::scanLocalFiles()
 
         for (const QString& error : plan.errors)
             fail(error);
+        m_changes += plan.removed.size();
         for (const QString& path : plan.removed)
             qInfo().noquote() << QStringLiteral("BerryTrip sync: удалён %1").arg(path);
         // Record jars that were already on disk, so dropping the mod later can
@@ -531,6 +533,7 @@ void PackSync::onReplyFinished(QNetworkReply* reply, const Job& job, QSaveFile* 
         return;
     }
 
+    ++m_changes;
     if (job.kind == Job::Kind::Metafile) {
         onMetafileInstalled(job, QDir(m_root).filePath(job.diskPath));
     } else {
@@ -630,21 +633,25 @@ void PackSync::maybeFinish()
 
     m_running = false;
     if (m_errors.isEmpty()) {
-        purgeRetired();
+        m_changes += purgeRetired();
         saveState();
+        if (m_changes > 0)
+            emit updated(m_changes);
         emit finished(true, QString());
     }
     else
         emit finished(false, m_errors.join(QLatin1Char('\n')));
 }
 
-void PackSync::purgeRetired()
+int PackSync::purgeRetired()
 {
     // The list itself is part of the pack, so it was downloaded just now and is
     // always the pack's current opinion of what must not stay installed.
     QFile list(QDir(m_root).filePath(QStringLiteral("berry-retired.txt")));
     if (!list.open(QIODevice::ReadOnly | QIODevice::Text))
-        return;
+        return 0;
+
+    int removed = 0;
 
     const QStringList lines = QString::fromUtf8(list.readAll()).split(QLatin1Char('\n'));
     for (const QString& raw : lines) {
@@ -679,9 +686,12 @@ void PackSync::purgeRetired()
                 continue;  // replaced by the player: not ours to delete
         }
 
-        if (QFile::remove(full))
+        if (QFile::remove(full)) {
             qInfo().noquote() << QStringLiteral("BerryTrip sync: удалён устаревший файл %1").arg(path);
+            ++removed;
+        }
     }
+    return removed;
 }
 
 bool PackSync::readMetafile(const QString& localPath, const QString& metafilePath, Job* payload, QString* error)

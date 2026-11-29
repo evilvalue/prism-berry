@@ -1166,6 +1166,16 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
     version->setFont(theme::ui(11, QFont::Medium));
     version->setStyleSheet(QStringLiteral("color:#6C788A; background:#141A24; border-radius:7px; padding:2px 8px;"));
     topRow->addWidget(version, 0, Qt::AlignVCenter);
+
+    // Quiet mark that the pack itself was updated during this launch: an icon
+    // instead of one more sentence on the home screen.
+    m_packUpdate = new QLabel(top);
+    m_packUpdate->setPixmap(theme::icon(theme::Icon::Download, theme::Accent).pixmap(14, 14));
+    m_packUpdate->setFixedSize(16, 16);
+    m_packUpdate->setAlignment(Qt::AlignCenter);
+    m_packUpdate->setToolTip(tr("Сборка обновлена"));
+    m_packUpdate->hide();
+    topRow->addWidget(m_packUpdate, 0, Qt::AlignVCenter);
     topRow->addStretch(1);
 
     auto* minimize = button(QString(), top, Button::IconOnly, theme::Icon::Minimize, true);
@@ -2601,6 +2611,12 @@ void Panel::startSync()
 
     if (!m_sync) {
         m_sync = new PackSync(this);
+        connect(m_sync, &PackSync::updated, this, [this](int files) {
+            if (!m_packUpdate)
+                return;
+            m_packUpdate->setToolTip(tr("Сборка обновлена: %1 файлов").arg(files));
+            m_packUpdate->show();
+        });
         connect(m_sync, &PackSync::progress, this, [this](int done, int total, const QString& file) {
             m_progress->show();
             m_progress->setMaximum(total);

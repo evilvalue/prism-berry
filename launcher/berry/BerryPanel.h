@@ -124,6 +124,7 @@ class Panel : public QWidget {
     QLabel* m_homeAccountNote = nullptr;
     QProgressBar* m_progress = nullptr;
     QLabel* m_status = nullptr;
+    QLabel* m_packUpdate = nullptr;
     QPushButton* m_play = nullptr;
     QPushButton* m_retry = nullptr;
     QComboBox* m_server = nullptr;

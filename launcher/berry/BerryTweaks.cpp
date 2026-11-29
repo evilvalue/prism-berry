@@ -356,6 +356,60 @@ void Tweaks::setShadersEnabled(bool enabled)
     settings.setValue(QStringLiteral("tweaks/shaders"), enabled);
 }
 
+/// Replaces one value under a TOML section, keeping the rest of the file that
+/// the mod wrote (comments, order, line endings) untouched.
+bool setTomlValue(const QString& path, const QString& section, const QString& key, const QString& value)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return false;
+    QStringList lines = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'));
+    file.close();
+
+    QString current;
+    int last = -1;
+    for (int i = 0; i < lines.size(); ++i) {
+        const QString bare = lines.at(i).trimmed();
+        if (bare.startsWith(QLatin1Char('[')) && bare.endsWith(QLatin1Char(']'))) {
+            current = bare.mid(1, bare.size() - 2);
+            continue;
+        }
+        if (current != section)
+            continue;
+        last = i;
+        if (bare.startsWith(key + QLatin1String(" ="))) {
+            lines[i] = QLatin1Char('\t') + key + QStringLiteral(" = ") + value;
+            return writeLines(path, lines);
+        }
+    }
+    if (last < 0)
+        return false;
+    lines.insert(last + 1, QLatin1Char('\t') + key + QStringLiteral(" = ") + value);
+    return writeLines(path, lines);
+}
+
+void ensureSolBerryLook()
+{
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    if (settings.value(QStringLiteral("tweaks/sol_look_v1"), false).toBool())
+        return;
+
+    const QString path = QDir(gameDir()).filePath(QStringLiteral("config/spice_of_life_berry/client.toml"));
+    if (!QFileInfo::exists(path))
+        return;
+
+    // One pass only: after this the player's own Spice of Life settings win.
+    // Before it, installations that synced the old pack got the heavy GUI blur
+    // and no craving particles, because configs are never overwritten on sync.
+    const bool ok =
+        setTomlValue(path, QStringLiteral("compat.visuals.craving_particles"), QStringLiteral("enabled"), QStringLiteral("true")) &&
+        setTomlValue(path, QStringLiteral("compat.motion_blur"), QStringLiteral("guiStrength"), QStringLiteral("0.35")) &&
+        setTomlValue(path, QStringLiteral("compat.starvation_motion_blur"), QStringLiteral("enabled"), QStringLiteral("false")) &&
+        setTomlValue(path, QStringLiteral("presets_ui_state"), QStringLiteral("presetsIntroSeen"), QStringLiteral("true"));
+    if (ok)
+        settings.setValue(QStringLiteral("tweaks/sol_look_v1"), true);
+}
+
 void ensureTranslationPack()
 {
     QSettings settings(settingsPath(), QSettings::IniFormat);
@@ -434,6 +488,7 @@ void Tweaks::applyAll()
                    [](bool value) { return applyPacks(value); });
     if (packsEnabled())
         ensureTranslationPack();
+    ensureSolBerryLook();
     applyIfChanged(QStringLiteral("shaders"), shadersEnabled(), QStringLiteral("config/iris.properties"),
                    [](bool value) { return applyShaders(value); });
     applyDistantHorizons();

@@ -94,6 +94,10 @@ class PackSync : public QObject {
 
    signals:
     void progress(int completed, int total, const QString& currentFile);
+    /// Emitted when a pass actually changed the game folder: files written or
+    /// retired leftovers removed. Lets the panel show a quiet update mark
+    /// instead of printing another line of status text.
+    void updated(int files);
     void finished(bool ok, const QString& error);
 
    private:
@@ -120,7 +124,7 @@ class PackSync : public QObject {
     /// dropped from the manifest while the jar is still on disk makes the
     /// client advertise channels the server no longer has, and NeoForge then
     /// refuses the connection.
-    void purgeRetired();
+    int purgeRetired();
     void fail(const QString& message);
     /// Pack hashes applied on the last sync, in .berry-sync.json. Knowing what
     /// the pack shipped last time is what tells an untouched config apart from
@@ -145,6 +149,7 @@ class PackSync : public QObject {
     QString m_root;
     int m_total = 0;
     int m_completed = 0;
+    int m_changes = 0;
     int m_inFlight = 0;
     int m_pendingMetafiles = 0;
     int m_pendingRetries = 0;
