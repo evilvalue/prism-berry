@@ -466,6 +466,27 @@ QString TelegramAuth::tokenNick() const
     return QJsonDocument::fromJson(file.readAll()).object().value(QStringLiteral("nick")).toString();
 }
 
+qint64 TelegramAuth::telegramId() const
+{
+    const QString path = tokenFilePath();
+    if (path.isEmpty())
+        return 0;
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return 0;
+
+    const QString token = QJsonDocument::fromJson(file.readAll()).object().value(QStringLiteral("token")).toString();
+    const QStringList segments = token.split(QLatin1Char('.'));
+    for (int i = 0; i < segments.size() && i < 2; ++i) {
+        const auto claims = QJsonDocument::fromJson(base64UrlDecode(segments.at(i))).object();
+        const qint64 id = static_cast<qint64>(claims.value(QStringLiteral("tg")).toDouble());
+        if (id > 0)
+            return id;
+    }
+    return 0;
+}
+
 bool TelegramAuth::useOfflineAccount(const QString& nick)
 {
     auto* accounts = APPLICATION->accounts();

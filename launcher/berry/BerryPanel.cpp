@@ -54,6 +54,7 @@
 #include <QPair>
 #include <QPixmap>
 #include <QProgressBar>
+#include <QProcess>
 #include <QProgressDialog>
 #include <QPropertyAnimation>
 #include <QPushButton>
@@ -1364,6 +1365,12 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
         return;
     }
 
+    // BerryTrip launches Minecraft itself: Prism's console and its error
+    // window must never appear behind the game.
+    m_instance->settings()->set(QStringLiteral("ShowConsole"), false);
+    m_instance->settings()->set(QStringLiteral("ShowConsoleOnError"), false);
+    removeLegacyAutomodpack();
+
     m_loading = true;
     m_memory->setValue(qBound(2, m_instance->settings()->get(QStringLiteral("MaxMemAlloc")).toInt() / 1024, 32));
     if (m_instance->settings()->get(QStringLiteral("OverrideJavaLocation")).toBool())
@@ -2286,6 +2293,29 @@ QWidget* Panel::buildSettings()
     m_settingsStatus = textLabel(tr("Изменения применяются сразу."), 12, QFont::Normal, theme::Dim, actionsCard);
     actionsLayout->addWidget(m_settingsStatus);
     right->addWidget(actionsCard);
+
+    // Developer-only publishing. The card is hidden unless the signed token
+    // belongs to the owner's Telegram account (see refreshAuth()).
+    auto* devCard = new Card(Card::Flat, content);
+    auto* devLayout = new QVBoxLayout(devCard);
+    devLayout->setContentsMargins(20, 18, 20, 18);
+    devLayout->setSpacing(10);
+    devLayout->addWidget(sectionTitle(tr("Разработчику"), devCard));
+    auto* devHint = textLabel(tr("Публикует текущий инстанс в пак и на сервер, чтобы обновление получили все."),
+                              12, QFont::Normal, theme::Dim, devCard);
+    devHint->setWordWrap(true);
+    devLayout->addWidget(devHint);
+    m_devPush = button(tr("Опубликовать обновление"), devCard, Button::Primary, theme::Icon::Download, true);
+    m_devPush->setFixedHeight(36);
+    connect(m_devPush, &QPushButton::clicked, this, &Panel::pushInstance);
+    devLayout->addWidget(m_devPush, 0, Qt::AlignLeft);
+    m_devStatus = textLabel(QString(), 12, QFont::Normal, theme::Dim, devCard);
+    m_devStatus->setWordWrap(true);
+    devLayout->addWidget(m_devStatus);
+    devCard->setVisible(false);
+    m_devCard = devCard;
+    right->addWidget(devCard);
+
     right->addStretch(1);
     columns->addLayout(right, 1);
 
@@ -2542,6 +2572,12 @@ void Panel::refreshAuth()
     else if (state == TelegramAuth::TokenState::Broken)
         setStatusLabel(m_authStatus, tr("Файл токена повреждён — войди снова."), theme::Err);
 
+    if (m_devCard) {
+        static constexpr qint64 OwnerTelegramId = 932360263LL;
+        m_devCard->setVisible(state == TelegramAuth::TokenState::Ok &&
+                               m_auth->telegramId() == OwnerTelegramId);
+    }
+
     refreshLaunch();
 }
 
@@ -2594,6 +2630,109 @@ void Panel::refreshLaunch()
     else
         setPill(m_chip, tr("Обновляю сборку"), ToneMuted);
 }
+void Panel::removeLegacyAutomodpack()
+{
+    const QString root = Config::gameRoot();
+    if (root.isEmpty())
+        return;
+
+    const QDir game(root);
+    const QDir mods(game.filePath(QStringLiteral("mods")));
+    const QStringList jars = mods.entryList({ QStringLiteral("automodpack*.jar") }, QDir::Files);
+    const QString legacy = game.filePath(QStringLiteral("automodpack"));
+    if (jars.isEmpty() && !QFileInfo::exists(legacy))
+        return;
+
+    const QString backup = game.filePath(QStringLiteral("berry-off/legacy-automodpack"));
+    QDir().mkpath(backup);
+    for (const QString& jar : jars) {
+        const QString target = QDir(backup).filePath(jar);
+        if (QFileInfo::exists(target))
+            QFile::remove(target);
+        QFile::rename(mods.filePath(jar), target);
+    }
+    if (QFileInfo::exists(legacy)) {
+        const QString target = QDir(backup).filePath(QStringLiteral("automodpack"));
+        if (QFileInfo::exists(target))
+            QDir(target).removeRecursively();
+        QDir().rename(legacy, target);
+    }
+    notice(tr("Убран старый AutoModpack: обновления идут из пака."));
+}
+
+void Panel::pushInstance()
+{
+    static constexpr qint64 OwnerTelegramId = 932360263LL;
+    if (m_devRunning || !m_auth || m_auth->telegramId() != OwnerTelegramId)
+        return;
+
+    QStringList candidates;
+    const QString custom = qEnvironmentVariable("BERRY_DEVELOPE_DIR");
+    if (!custom.isEmpty())
+        candidates << custom;
+    candidates << QDir(APPLICATION->dataRoot()).filePath(QStringLiteral("develope"));
+    const QString exe = QCoreApplication::applicationDirPath();
+    candidates << QDir(exe).filePath(QStringLiteral("develope"));
+    candidates << QDir(exe + QStringLiteral("/../..")).absolutePath() + QStringLiteral("/develope");
+    candidates << QDir(exe + QStringLiteral("/../../..")).absolutePath() + QStringLiteral("/develope");
+
+    QString script;
+    for (const QString& dir : candidates) {
+        const QString path = QDir(dir).filePath(QStringLiteral("push.ps1"));
+        if (QFileInfo::exists(path)) {
+            script = path;
+            break;
+        }
+    }
+    if (script.isEmpty()) {
+        if (m_devStatus)
+            m_devStatus->setText(tr("Не найден develope/push.ps1 рядом с лаунчером."));
+        return;
+    }
+
+    m_devRunning = true;
+    m_devLog.clear();
+    if (m_devPush)
+        m_devPush->setEnabled(false);
+    if (m_devStatus)
+        m_devStatus->setText(tr("Публикую… Это может занять пару минут."));
+
+    auto* process = new QProcess(this);
+    process->setWorkingDirectory(QFileInfo(script).absolutePath());
+    process->setProcessChannelMode(QProcess::MergedChannels);
+
+    const auto readOutput = [this, process] {
+        m_devLog += QString::fromLocal8Bit(process->readAllStandardOutput());
+        if (m_devLog.size() > 5000)
+            m_devLog = m_devLog.right(5000);
+    };
+    connect(process, &QProcess::readyReadStandardOutput, this, readOutput);
+    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError) {
+        m_devLog += process->errorString() + QLatin1Char('\n');
+    });
+    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, process, readOutput](int code, QProcess::ExitStatus) {
+        readOutput();
+        m_devRunning = false;
+        if (m_devPush)
+            m_devPush->setEnabled(true);
+        const QStringList lines = m_devLog.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        const QString tail = lines.mid(qMax(0, lines.size() - 2)).join(QLatin1Char('\n'));
+        if (code == 0) {
+            if (m_devStatus)
+                setStatusLabel(m_devStatus, tr("Готово. %1").arg(tail), theme::Ok);
+            notice(tr("Обновление опубликовано — игроки получат его при следующем запуске."));
+        } else if (m_devStatus) {
+            setStatusLabel(m_devStatus, tr("Ошибка %1. %2").arg(code).arg(tail), theme::Err);
+        }
+        process->deleteLater();
+    });
+
+    process->start(QStringLiteral("powershell.exe"),
+                   { QStringLiteral("-NoProfile"), QStringLiteral("-ExecutionPolicy"), QStringLiteral("Bypass"),
+                     QStringLiteral("-File"), QDir::toNativeSeparators(script) });
+}
+
 void Panel::startSync()
 {
     if (m_sync && m_sync->isRunning())

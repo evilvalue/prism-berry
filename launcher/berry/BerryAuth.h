@@ -36,6 +36,8 @@ class TelegramAuth : public QObject {
 
     TokenState tokenState() const;
     QString tokenNick() const;
+    /// Telegram user id from the signed token (0 when there is no valid token).
+    qint64 telegramId() const;
     /// Nick remembered by this launcher (also used for the offline Prism account).
     QString nick() const;
 

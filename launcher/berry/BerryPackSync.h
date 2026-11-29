@@ -55,6 +55,9 @@ class PackSync : public QObject {
         /// entry, but the state file has to remember it anyway, or a mod the
         /// pack drops could never be found on disk again.
         bool fromMetafile = false;
+        /// packwiz "side = \"server\"": the file belongs on the dedicated
+        /// server only and must not be installed into a client instance.
+        bool serverOnly = false;
         /// File to write, relative to the game root.
         QString diskPath;
         QUrl url;

@@ -73,6 +73,8 @@ class Panel : public QWidget {
 
     void refreshAuth();
     void refreshLaunch();
+    void removeLegacyAutomodpack();
+    void pushInstance();
     void refreshDiagnostics();
     void startSync();
     void startPing();
@@ -151,6 +153,11 @@ class Panel : public QWidget {
     QLabel* m_toast = nullptr;
     QTimer* m_toastTimer = nullptr;
     QLabel* m_settingsStatus = nullptr;
+    QWidget* m_devCard = nullptr;
+    QPushButton* m_devPush = nullptr;
+    QLabel* m_devStatus = nullptr;
+    bool m_devRunning = false;
+    QString m_devLog;
     QCheckBox* m_packs = nullptr;
     QCheckBox* m_shaders = nullptr;
     QVector<QCheckBox*> m_modChecks;

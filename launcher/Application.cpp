@@ -1854,6 +1854,11 @@ InstanceWindow* Application::showInstanceWindow(MinecraftInstance* instance, con
     if (!instance) {
         return nullptr;
     }
+    // The BerryTrip window is the only launcher window; instance consoles and
+    // Prism dialogs must not surface behind Minecraft.
+    if (instance->id() == QLatin1String("BerryTrip")) {
+        return nullptr;
+    }
     auto id = instance->id();
     auto* window = instance->window();
 

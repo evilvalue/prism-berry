@@ -370,6 +370,12 @@ PackSync::Plan PackSync::buildPlan(const QString& root, const QHash<QString, Ent
             Job payload;
             QString error;
             if (readMetafile(localPath, it.key(), &payload, &error)) {
+                if (payload.serverOnly) {
+                    // Dedicated-server mod (packwiz "side = server"): keep the
+                    // metafile, never download its jar into a client instance.
+                    plan.satisfied.append(it.key());
+                    continue;
+                }
                 const QString payloadPath = QDir(root).filePath(payload.diskPath);
                 shippedPayloads.insert(payload.diskPath);
                 if (QFileInfo::exists(payloadPath))
@@ -588,6 +594,11 @@ void PackSync::onMetafileInstalled(const Job& job, const QString& localPath)
             result.error = error;
             return result;
         }
+        if (payload.serverOnly) {
+            result.ok = true;
+            result.payloadReady = true;
+            return result;
+        }
 
         payload.entryPath = job.entryPath;
         result.ok = true;
@@ -660,12 +671,20 @@ int PackSync::purgeRetired()
             continue;
 
         // "path" alone is enough, "path sha512:<hex>" additionally requires the
-        // file to be exactly the one the pack used to ship.
-        const QStringList parts = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
-        if (parts.isEmpty())
-            continue;
-        const QString path = parts.first();
-        if (!isSafeRelativePath(path))
+        // file to be exactly the one the pack used to ship. Paths may contain
+        // spaces (emote names do), so only a trailing " sha...:<hex>" is a hash.
+        QString path = line;
+        QString spec;
+        const int hashAt = line.lastIndexOf(QStringLiteral(" sha"));
+        if (hashAt > 0) {
+            const QString candidate = line.mid(hashAt + 1).trimmed();
+            const int colon = candidate.indexOf(QLatin1Char(':'));
+            if (colon > 0 && candidate.left(colon).startsWith(QLatin1String("sha"))) {
+                path = line.left(hashAt).trimmed();
+                spec = candidate;
+            }
+        }
+        if (path.isEmpty() || !isSafeRelativePath(path))
             continue;
         // Shipped by the current pack (as an entry or as a metafile payload):
         // a stale retired line must not take it away.
@@ -676,8 +695,7 @@ int PackSync::purgeRetired()
         if (!QFileInfo::exists(full))
             continue;
 
-        if (parts.size() > 1) {
-            const QString spec = parts.at(1);
+        if (!spec.isEmpty()) {
             const int colon = spec.indexOf(QLatin1Char(':'));
             if (colon <= 0)
                 continue;
@@ -712,6 +730,15 @@ bool PackSync::readMetafile(const QString& localPath, const QString& metafilePat
     if (!filename || filename->empty() || !download) {
         *error = QStringLiteral("метафайл не содержит filename или [download]");
         return false;
+    }
+
+    // packwiz marks dedicated-server mods with side = "server". The client
+    // launcher must not install them: the server already has its own copy.
+    const auto side = table["side"].value<std::string>();
+    if (side && *side == "server") {
+        payload->serverOnly = true;
+        payload->kind = Job::Kind::Blob;
+        return true;
     }
 
     const auto url = (*download)["url"].value<std::string>();
