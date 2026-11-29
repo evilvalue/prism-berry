@@ -91,13 +91,14 @@
 #include "berry/BerryServers.h"
 #include "berry/BerrySkin.h"
 #include "berry/DevConsole.h"
-#include "berry/PublishDialog.h"
+#include "berry/BerryPublishPage.h"
 #include "berry/BerrySkin3D.h"
 #include "berry/BerryTheme.h"
 #include "berry/BerryTweaks.h"
 #include "berry/BerryUpdater.h"
 #include "minecraft/MinecraftInstance.h"
 #include "minecraft/launch/MinecraftTarget.h"
+#include "ui/InstanceWindow.h"
 #include "settings/SettingsObject.h"
 #include "translations/TranslationsModel.h"
 
@@ -1631,18 +1632,20 @@ void Panel::capturePublish(const QString& dir)
         return;
     QDir().mkpath(dir);
     const QString develope = developeDir();
-    PublishDialog dialog(m_instance, develope, envValue(develope, QStringLiteral("PACKWIZ_DIR")), this);
-    dialog.show();
+    // The editor is Prism's own Edit Instance window: every page stays, and the
+    // publish page is added on top of them.
+    auto* window = new InstanceWindow(m_instance);
+    window->selectPage(QStringLiteral("berry_publish"));
     QCoreApplication::processEvents();
     QApplication::processEvents();
-    dialog.grab().save(QDir(dir).filePath(QStringLiteral("publish.png")));
-    if (auto* tabs = dialog.findChild<QTabWidget*>()) {
-        tabs->setCurrentIndex(1);
+    window->grab().save(QDir(dir).filePath(QStringLiteral("edit-instance.png")));
+    if (auto* page = window->findChild<BerryPublishPage*>()) {
+        page->showPreviewTab();
         QCoreApplication::processEvents();
         QApplication::processEvents();
-        dialog.grab().save(QDir(dir).filePath(QStringLiteral("publish-preview.png")));
+        window->grab().save(QDir(dir).filePath(QStringLiteral("edit-instance-preview.png")));
     }
-    dialog.close();
+    window->close();
 }
 
 void Panel::captureDevConsole(const QString& dir)
@@ -2336,7 +2339,8 @@ QWidget* Panel::buildSettings()
     devLayout->setContentsMargins(20, 18, 20, 18);
     devLayout->setSpacing(10);
     devLayout->addWidget(sectionTitle(tr("Разработчику"), devCard));
-    auto* devHint = textLabel(tr("Публикует текущий инстанс в пак и на сервер, чтобы обновление получили все."),
+    auto* devHint = textLabel(tr("Открывает редактор сборки: та же страница, что «Изменить» в Prism, плюс выбор "
+                                 "файлов, предпросмотр изменений и публикация в пак и на сервер."),
                               12, QFont::Normal, theme::Dim, devCard);
     devHint->setWordWrap(true);
     devLayout->addWidget(devHint);
@@ -2750,7 +2754,7 @@ QString Panel::envValue(const QString& dir, const QString& key) const
 void Panel::pushInstance()
 {
     static constexpr qint64 OwnerTelegramId = 932360263LL;
-    if (m_devRunning || !m_auth || m_auth->telegramId() != OwnerTelegramId)
+    if (!m_auth || m_auth->telegramId() != OwnerTelegramId)
         return;
     if (!m_instance) {
         if (m_devStatus)
@@ -2778,11 +2782,12 @@ void Panel::pushInstance()
         return;
     }
 
-    PublishDialog dialog(m_instance, dir, pack, this);
-    if (dialog.exec() != QDialog::Accepted || dialog.selectionPath().isEmpty())
-        return;
-
-    runPublish(QDir(dir).filePath(QStringLiteral("push.ps1")), dialog.selectionPath());
+    // Full Edit Instance (version, modpack, mods, resource packs, worlds,
+    // servers, settings, logs) with the publishing page on top of it.
+    auto* window = new InstanceWindow(m_instance);
+    if (window->width() < 1000 || window->height() < 640)
+        window->resize(1120, 760);
+    window->selectPage(QStringLiteral("berry_publish"));
 }
 
 void Panel::openDevConsole()
@@ -2800,53 +2805,6 @@ void Panel::openDevConsole()
 
     DevConsole console(dir, envValue(dir, QStringLiteral("PACKWIZ_DIR")), this);
     console.exec();
-}
-
-void Panel::runPublish(const QString& script, const QString& selectionPath)
-{
-    m_devRunning = true;
-    m_devLog.clear();
-    if (m_devPush)
-        m_devPush->setEnabled(false);
-    if (m_devStatus)
-        m_devStatus->setText(tr("Публикую… Это может занять пару минут."));
-
-    auto* process = new QProcess(this);
-    process->setWorkingDirectory(QFileInfo(script).absolutePath());
-    process->setProcessChannelMode(QProcess::MergedChannels);
-
-    const auto readOutput = [this, process] {
-        m_devLog += QString::fromLocal8Bit(process->readAllStandardOutput());
-        if (m_devLog.size() > 5000)
-            m_devLog = m_devLog.right(5000);
-    };
-    connect(process, &QProcess::readyReadStandardOutput, this, readOutput);
-    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError) {
-        m_devLog += process->errorString() + QLatin1Char('\n');
-    });
-    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, process, readOutput](int code, QProcess::ExitStatus) {
-        readOutput();
-        m_devRunning = false;
-        if (m_devPush)
-            m_devPush->setEnabled(true);
-        const QStringList lines = m_devLog.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-        const QString tail = lines.mid(qMax(0, lines.size() - 2)).join(QLatin1Char('\n'));
-        if (code == 0) {
-            if (m_devStatus)
-                setStatusLabel(m_devStatus, tr("Готово. %1").arg(tail), theme::Ok);
-            notice(tr("Обновление опубликовано — игроки получат его при следующем запуске."));
-        } else if (m_devStatus) {
-            setStatusLabel(m_devStatus, tr("Ошибка %1. %2").arg(code).arg(tail), theme::Err);
-        }
-        process->deleteLater();
-    });
-
-    QStringList args{ QStringLiteral("-NoProfile"), QStringLiteral("-ExecutionPolicy"), QStringLiteral("Bypass"),
-                      QStringLiteral("-File"), QDir::toNativeSeparators(script) };
-    if (!selectionPath.isEmpty())
-        args << QStringLiteral("-Selection") << QDir::toNativeSeparators(selectionPath);
-    process->start(QStringLiteral("powershell.exe"), args);
 }
 
 void Panel::startSync()

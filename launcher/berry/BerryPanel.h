@@ -80,7 +80,6 @@ class Panel : public QWidget {
     QString envValue(const QString& dir, const QString& key) const;
     void pushInstance();
     void openDevConsole();
-    void runPublish(const QString& script, const QString& selectionPath);
     void refreshDiagnostics();
     void startSync();
     void startPing();
@@ -162,8 +161,6 @@ class Panel : public QWidget {
     QWidget* m_devCard = nullptr;
     QPushButton* m_devPush = nullptr;
     QLabel* m_devStatus = nullptr;
-    bool m_devRunning = false;
-    QString m_devLog;
     QCheckBox* m_packs = nullptr;
     QCheckBox* m_shaders = nullptr;
     QVector<QCheckBox*> m_modChecks;

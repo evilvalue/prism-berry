@@ -9,15 +9,20 @@
 
 #pragma once
 
-#include <QDialog>
+#include <QColor>
 #include <QHash>
 #include <QString>
 #include <QVector>
+#include <QWidget>
+
+#include "ui/pages/BasePage.h"
 
 class QCheckBox;
+class QComboBox;
 class QLabel;
 class QLineEdit;
-class QListWidget;
+class QPlainTextEdit;
+class QProcess;
 class QPushButton;
 class QTabWidget;
 class QTreeWidget;
@@ -26,21 +31,32 @@ class MinecraftInstance;
 
 namespace berry {
 
-/// Review window shown before a developer publishes the instance.
+/// Publishing page of the instance editor.
 ///
-/// It lists everything the pack can ship, grouped like Prism's instance editor,
-/// and separates mods that the launcher downloads (Modrinth / CurseForge) from
-/// local jars. The selection is written to a small JSON file and consumed by
-/// develope/push.py, so the published pack matches exactly what was ticked.
-class PublishDialog : public QDialog {
+/// Edit Instance already has the real Prism pages (version, modpack, mods,
+/// resource packs, shader packs, worlds, servers, settings, logs). This page
+/// sits next to them and answers a different question: what leaves this
+/// instance when the pack is published, where it goes and what players lose.
+class BerryPublishPage : public QWidget, public BasePage {
     Q_OBJECT
 
    public:
-    PublishDialog(MinecraftInstance* instance, const QString& developeDir, const QString& packRoot,
-                  QWidget* parent = nullptr);
+    explicit BerryPublishPage(MinecraftInstance* instance, QWidget* parent = nullptr);
 
-    /// Absolute path to the selection file; empty until the dialog is accepted.
-    QString selectionPath() const { return m_selectionPath; }
+    QString id() const override { return QStringLiteral("berry_publish"); }
+    QString displayName() const override { return tr("Публикация"); }
+    QIcon icon() const override;
+    QString helpPage() const override { return QString(); }
+    /// false keeps Edit Instance open while push.py is still running.
+    bool apply() override;
+    void openedImpl() override;
+    bool shouldDisplay() const override;
+
+    /// Development hook: renders the change preview instead of the file list.
+    void showPreviewTab();
+
+    /// Directory holding push.ps1 and .env, or empty when this is not a dev install.
+    static QString developeDir();
 
    private:
     enum Category {
@@ -79,7 +95,6 @@ class PublishDialog : public QDialog {
     void buildUi();
     QWidget* buildFilesPage();
     QWidget* buildPreviewPage();
-    void buildPreview();
     void scan();
     void scanMods();
     void scanResources();
@@ -88,11 +103,14 @@ class PublishDialog : public QDialog {
     void scanClientFiles();
     void addItem(Item item);
     void populate();
+    void buildPreview();
     void refreshSummary();
     bool writeSelection();
-
-    int currentCategory() const;
+    void publish();
+    void appendLog(const QString& text);
+    void setStatus(const QString& text, const QColor& color);
     bool matchesFilter(const Item& item) const;
+    Category currentCategory() const;
     void setCategorySelected(bool selected);
     void showDetails(QTreeWidgetItem* row);
 
@@ -101,17 +119,20 @@ class PublishDialog : public QDialog {
     QString m_developeDir;
     QString m_selectionPath;
     QVector<Item> m_items;
+    bool m_publishing = false;
 
-    QListWidget* m_side = nullptr;
+    QComboBox* m_category = nullptr;
     QTabWidget* m_tabs = nullptr;
     QTreeWidget* m_tree = nullptr;
     QTreeWidget* m_preview = nullptr;
-    QLabel* m_previewSummary = nullptr;
-    QLabel* m_previewHint = nullptr;
     QLineEdit* m_search = nullptr;
     QLabel* m_count = nullptr;
     QLabel* m_hint = nullptr;
     QLabel* m_details = nullptr;
+    QLabel* m_previewSummary = nullptr;
+    QLabel* m_previewHint = nullptr;
+    QLabel* m_status = nullptr;
+    QPlainTextEdit* m_log = nullptr;
     QCheckBox* m_confirm = nullptr;
     QPushButton* m_publish = nullptr;
     QPushButton* m_all = nullptr;
