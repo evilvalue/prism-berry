@@ -217,7 +217,7 @@ QString Skins::availability()
             name.contains(QLatin1String("skin")))
             return {};
     }
-    return QStringLiteral("Мод Quick Skin не установлен — включи его в настройках.");
+    return QStringLiteral("Скины недоступны: мод скинов выключен в настройках.");
 }
 
 QString Skins::hashOf(const QString& path, bool cape)
@@ -241,11 +241,11 @@ QString Skins::copyInto(const QString& source, bool cape, QString* error)
         return {};
     }
     if (info.size() > MaxBytes) {
-        *error = QStringLiteral("файл больше 32 МБ — Quick Skin его не примет");
+        *error = QStringLiteral("файл больше 32 МБ — скин не загрузится");
         return {};
     }
     if (!isImage(source)) {
-        *error = QStringLiteral("Quick Skin принимает только PNG и GIF");
+        *error = QStringLiteral("Поддерживаются только PNG и GIF");
         return {};
     }
 
@@ -277,7 +277,7 @@ QString Skins::copyInto(const QString& source, bool cape, QString* error)
         return {};
     }
     if (!QDir().mkpath(dir)) {
-        *error = QStringLiteral("не удалось создать папку Quick Skin: %1").arg(dir);
+        *error = QStringLiteral("не удалось создать папку для скинов: %1").arg(dir);
         return {};
     }
 

@@ -308,7 +308,7 @@ const QVector<Tweaks::Mod>& Tweaks::mods()
           { QStringLiteral("lambdynamiclights") }, {}, {}, {}, {}, 0 },
         { QStringLiteral("tooltips"), QStringLiteral("Obscure Tooltips"), QStringLiteral("подсказки предметов"), true,
           { QStringLiteral("obscure_tooltips") }, {}, {}, {}, {}, 0 },
-        { QStringLiteral("quickskin"), QStringLiteral("Quick Skin"), QStringLiteral("скины игроков"), true,
+        { QStringLiteral("quickskin"), QStringLiteral("Мод скинов"), QStringLiteral("скины игроков"), true,
           { QStringLiteral("quick_skin") }, {}, {}, {}, {}, 0 },
         { QStringLiteral("distanthorizons"), QStringLiteral("Distant Horizons"),
           QStringLiteral("дальние чанки; по умолчанию выключен"), false, { QStringLiteral("distanthorizons") },

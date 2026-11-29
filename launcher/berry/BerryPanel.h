@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <QRect>
 #include <QVector>
 #include <QWidget>
 
@@ -18,12 +19,14 @@ class QButtonGroup;
 class QComboBox;
 class QCheckBox;
 class QFrame;
+class QGraphicsOpacityEffect;
 class QLabel;
 class QLineEdit;
 class QListWidget;
 class QMainWindow;
 class QPaintEvent;
 class QProgressBar;
+class QPropertyAnimation;
 class QResizeEvent;
 class QPushButton;
 class QSpinBox;
@@ -39,7 +42,7 @@ class Updater;
 class Skin3D;
 class TelegramAuth;
 
-/// BerryTrip's six screens: Home, Account, Skins, Settings, Diagnostics, About.
+/// BerryTrip's four screens. The skin library is a drawer over Home.
 class Panel : public QWidget {
     Q_OBJECT
 
@@ -59,7 +62,10 @@ class Panel : public QWidget {
 
    private:
     QWidget* buildHome();
-    QWidget* buildSkins();
+    QWidget* buildSkinDrawer();
+    void layoutSkinDrawer();
+    void toggleSkinDrawer(bool open);
+    void fadeInPage(QWidget* page);
     QWidget* buildSettings();
     QWidget* buildDiagnostics();
     QWidget* buildAbout();
@@ -107,6 +113,8 @@ class Panel : public QWidget {
     bool m_shot = false;
     QString m_statusBase;
     int m_busyFrame = 0;
+    qreal m_ambientPhase = 0.0;
+    QTimer* m_ambient = nullptr;
 
     QLabel* m_chip = nullptr;
     QLabel* m_motd = nullptr;
@@ -120,6 +128,14 @@ class Panel : public QWidget {
     QPushButton* m_retry = nullptr;
     QComboBox* m_server = nullptr;
     QPushButton* m_join = nullptr;
+
+    QWidget* m_drawer = nullptr;
+    QWidget* m_drawerScrim = nullptr;
+    QPropertyAnimation* m_drawerSlide = nullptr;
+    QPropertyAnimation* m_drawerFade = nullptr;
+    QGraphicsOpacityEffect* m_scrimEffect = nullptr;
+    bool m_drawerOpen = false;
+    QRect m_drawerRect;
 
     QLineEdit* m_nick = nullptr;
     QLabel* m_authStatus = nullptr;

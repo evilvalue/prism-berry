@@ -19,6 +19,7 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QDockWidget>
+#include <QEnterEvent>
 #include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -26,6 +27,7 @@
 #include <QFontMetrics>
 #include <QFrame>
 #include <QFutureWatcher>
+#include <QGraphicsOpacityEffect>
 #include <QGridLayout>
 #include <QHash>
 #include <QGuiApplication>
@@ -53,10 +55,13 @@
 #include <QPixmap>
 #include <QProgressBar>
 #include <QProgressDialog>
+#include <QPropertyAnimation>
 #include <QPushButton>
+#include <QRadialGradient>
 #include <QResizeEvent>
 #include <QScreen>
 #include <QScrollArea>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStackedWidget>
@@ -66,10 +71,12 @@
 #include <QTimer>
 #include <QToolBar>
 #include <QUrl>
+#include <QVariantAnimation>
 #include <QVBoxLayout>
 #include <QWizard>
 #include <QtConcurrent>
 
+#include <cmath>
 #include <functional>
 
 #include "Application.h"
@@ -93,6 +100,7 @@
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <windowsx.h>
+#include <QAbstractButton>
 #include <QAbstractNativeEventFilter>
 #endif
 
@@ -125,43 +133,6 @@ class OverlayFilter : public QObject {
     QWidget* m_overlay;
 };
 
-/// Drags the frameless window from the title strip; double-click toggles maximize.
-class TitleDragFilter : public QObject {
-   public:
-    explicit TitleDragFilter(Panel* panel, QObject* parent = nullptr) : QObject(parent), m_panel(panel) {}
-
-   protected:
-    bool eventFilter(QObject* watched, QEvent* event) override
-    {
-        if (event->type() == QEvent::MouseButtonPress) {
-            auto* e = static_cast<QMouseEvent*>(event);
-            if (e->button() == Qt::LeftButton) {
-                auto* window = m_panel->window();
-                if (window->isMaximized())
-                    window->showNormal();
-                m_drag = e->globalPosition().toPoint() - window->pos();
-                m_down = true;
-            }
-        } else if (event->type() == QEvent::MouseMove && m_down) {
-            auto* e = static_cast<QMouseEvent*>(event);
-            m_panel->window()->move(e->globalPosition().toPoint() - m_drag);
-            return true;
-        } else if (event->type() == QEvent::MouseButtonRelease) {
-            m_down = false;
-        } else if (event->type() == QEvent::MouseButtonDblClick) {
-            auto* w = m_panel->window();
-            if (w->isMaximized()) w->showNormal(); else w->showMaximized();
-            return true;
-        }
-        return QObject::eventFilter(watched, event);
-    }
-
-   private:
-    Panel* m_panel;
-    QPoint m_drag;
-    bool m_down = false;
-};
-
 class PopupFilter : public QObject {
    public:
     PopupFilter(Panel* panel, QObject* parent) : QObject(parent), m_panel(panel) {}
@@ -188,27 +159,47 @@ class PopupFilter : public QObject {
 };
 
 #ifdef Q_OS_WIN
-/// Qt's frameless windows have no resize border. This keeps the native thick
-/// frame in place and answers the window edges, so the frame still sizes like
-/// a normal window.
-class FramelessResizeFilter : public QAbstractNativeEventFilter {
+/// Our own frame: the native caption is removed with WM_NCCALCSIZE while the
+/// thick frame stays, so Windows keeps its shadow, rounded corners, resize
+/// borders and Aero Snap. The strip is reported as a caption, but its buttons
+/// still receive clicks, and a maximised window never covers the taskbar.
+class FramelessFrameFilter : public QAbstractNativeEventFilter {
    public:
-    explicit FramelessResizeFilter(QWidget* window) : m_window(window) {}
+    explicit FramelessFrameFilter(QWidget* window) : m_window(window) {}
 
-    ~FramelessResizeFilter() override
+    ~FramelessFrameFilter() override
     {
         if (qApp)
             qApp->removeNativeEventFilter(this);
     }
 
-    static void ensureResizeFrame(HWND hwnd)
+    static void ensureFrame(HWND hwnd)
     {
         const LONG_PTR style = ::GetWindowLongPtr(hwnd, GWL_STYLE);
-        if (style & WS_THICKFRAME)
+        const LONG_PTR wanted = style | WS_THICKFRAME | WS_SYSMENU | WS_MAXIMIZEBOX | WS_MINIMIZEBOX;
+        if (wanted != style) {
+            ::SetWindowLongPtr(hwnd, GWL_STYLE, wanted);
+            ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                           SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+        applyDwm(hwnd);
+    }
+
+    /// Rounded corners on Windows 11 (square when maximised) and a hairline
+    /// border in the panel colour, so the window edge matches the theme.
+    static void applyDwm(HWND hwnd)
+    {
+        using SetAttribute = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+        static SetAttribute setAttribute = [] {
+            HMODULE lib = ::LoadLibraryW(L"dwmapi.dll");
+            return lib ? reinterpret_cast<SetAttribute>(::GetProcAddress(lib, "DwmSetWindowAttribute")) : nullptr;
+        }();
+        if (!setAttribute)
             return;
-        ::SetWindowLongPtr(hwnd, GWL_STYLE, style | WS_THICKFRAME);
-        ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
-                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        const DWORD corners = ::IsZoomed(hwnd) ? 1 : 2;  // DWMWCP_DONOTROUND / DWMWCP_ROUND
+        setAttribute(hwnd, 33, &corners, sizeof(corners));
+        const COLORREF border = COLORREF(0x24 | (0x2E << 8) | (0x3C << 16));  // #242E3C, no GDI
+        setAttribute(hwnd, 34, &border, sizeof(border));
     }
 
     bool nativeEventFilter(const QByteArray& eventType, void* message, qintptr* result) override
@@ -216,49 +207,107 @@ class FramelessResizeFilter : public QAbstractNativeEventFilter {
         if (eventType != QByteArrayLiteral("windows_generic_MSG"))
             return false;
         auto* msg = static_cast<MSG*>(message);
-        if (msg->message != WM_NCHITTEST)
+        if (!msg || msg->hwnd != reinterpret_cast<HWND>(m_window->winId()))
             return false;
 
-        const HWND hwnd = reinterpret_cast<HWND>(m_window->winId());
-        if (!hwnd || msg->hwnd != hwnd || ::IsZoomed(hwnd) || ::IsIconic(hwnd))
-            return false;
+        switch (msg->message) {
+            case WM_NCCALCSIZE:
+                if (msg->wParam == TRUE) {
+                    *result = 0;
+                    return true;
+                }
+                break;
+            case WM_GETMINMAXINFO: {
+                auto* bounds = reinterpret_cast<MINMAXINFO*>(msg->lParam);
+                if (!bounds)
+                    break;
+                const HMONITOR monitor = ::MonitorFromWindow(msg->hwnd, MONITOR_DEFAULTTONEAREST);
+                MONITORINFO info{};
+                info.cbSize = sizeof(info);
+                if (::GetMonitorInfoW(monitor, &info)) {
+                    bounds->ptMaxPosition.x = info.rcWork.left - info.rcMonitor.left;
+                    bounds->ptMaxPosition.y = info.rcWork.top - info.rcMonitor.top;
+                    bounds->ptMaxSize.x = info.rcWork.right - info.rcWork.left;
+                    bounds->ptMaxSize.y = info.rcWork.bottom - info.rcWork.top;
+                }
+                const qreal ratio = m_window->devicePixelRatioF();
+                bounds->ptMinTrackSize.x = qRound(m_window->minimumWidth() * ratio);
+                bounds->ptMinTrackSize.y = qRound(m_window->minimumHeight() * ratio);
+                *result = 0;
+                return true;
+            }
+            case WM_NCHITTEST: {
+                if (::IsZoomed(msg->hwnd) || ::IsIconic(msg->hwnd))
+                    return false;
+                const POINT point{ GET_X_LPARAM(msg->lParam), GET_Y_LPARAM(msg->lParam) };
+                RECT rect{};
+                if (!::GetWindowRect(msg->hwnd, &rect))
+                    return false;
 
-        ensureResizeFrame(hwnd);
+                const int border = qMax(5, qRound(6 * m_window->devicePixelRatioF()));
+                const bool left = point.x < rect.left + border;
+                const bool right = point.x >= rect.right - border;
+                const bool top = point.y < rect.top + border;
+                const bool bottom = point.y >= rect.bottom - border;
 
-        const POINT point{ GET_X_LPARAM(msg->lParam), GET_Y_LPARAM(msg->lParam) };
-        RECT rect{};
-        if (!::GetWindowRect(hwnd, &rect))
-            return false;
-
-        constexpr int Border = 6;
-        const bool left = point.x >= rect.left && point.x < rect.left + Border;
-        const bool right = point.x <= rect.right && point.x > rect.right - Border;
-        const bool top = point.y >= rect.top && point.y < rect.top + Border;
-        const bool bottom = point.y <= rect.bottom && point.y > rect.bottom - Border;
-
-        if (left && top)
-            *result = HTTOPLEFT;
-        else if (right && top)
-            *result = HTTOPRIGHT;
-        else if (left && bottom)
-            *result = HTBOTTOMLEFT;
-        else if (right && bottom)
-            *result = HTBOTTOMRIGHT;
-        else if (left)
-            *result = HTLEFT;
-        else if (right)
-            *result = HTRIGHT;
-        else if (top)
-            *result = HTTOP;
-        else if (bottom)
-            *result = HTBOTTOM;
-        else
-            return false;
-        return true;
+                if (left && top)
+                    *result = HTTOPLEFT;
+                else if (right && top)
+                    *result = HTTOPRIGHT;
+                else if (left && bottom)
+                    *result = HTBOTTOMLEFT;
+                else if (right && bottom)
+                    *result = HTBOTTOMRIGHT;
+                else if (left)
+                    *result = HTLEFT;
+                else if (right)
+                    *result = HTRIGHT;
+                else if (top)
+                    *result = HTTOP;
+                else if (bottom)
+                    *result = HTBOTTOM;
+                else if (isCaption(point))
+                    *result = HTCAPTION;
+                else
+                    return false;
+                return true;
+            }
+            case WM_SIZE: {
+                const bool zoomed = ::IsZoomed(msg->hwnd) != FALSE;
+                if (zoomed != m_zoomed) {
+                    m_zoomed = zoomed;
+                    applyDwm(msg->hwnd);
+                }
+                break;
+            }
+            case WM_ACTIVATE:
+                applyDwm(msg->hwnd);
+                break;
+            default:
+                break;
+        }
+        return false;
     }
 
    private:
+    bool isCaption(const POINT& point) const
+    {
+        auto* strip = m_window->findChild<QWidget*>(QStringLiteral("berryTitleBar"));
+        if (!strip || !strip->isVisible())
+            return false;
+        const QPoint local = strip->mapFromGlobal(QPoint(point.x, point.y));
+        if (!strip->rect().contains(local))
+            return false;
+        QWidget* hit = strip->childAt(local);
+        for (QWidget* widget = hit; widget && widget != strip; widget = widget->parentWidget()) {
+            if (qobject_cast<QAbstractButton*>(widget))
+                return false;
+        }
+        return true;
+    }
+
     QWidget* m_window;
+    bool m_zoomed = false;
 };
 #endif
 
@@ -409,7 +458,7 @@ class Button : public QPushButton {
         painter.setRenderHint(QPainter::Antialiasing, true);
 
         const bool enabled = isEnabled();
-        const bool hovered = underMouse() && enabled;
+        const qreal hover = enabled ? m_hover : 0.0;
         const bool pressed = isDown() && enabled;
         const bool checked = isCheckable() && isChecked();
 
@@ -420,30 +469,32 @@ class Button : public QPushButton {
 
         switch (m_variant) {
             case Primary:
-                fill = pressed ? theme::AccentDeep : (hovered ? theme::AccentHi : theme::Accent);
+                fill = pressed ? theme::AccentDeep : theme::mix(theme::Accent, theme::AccentHi, int(hover * 100));
                 label = theme::OnAccent;
                 radius = theme::Radius;
                 break;
             case Secondary:
-                fill = pressed ? theme::Input : (hovered ? theme::CardHi : theme::Card);
-                border = hovered ? theme::LineStrong : theme::Line;
+                fill = pressed ? theme::Input : theme::mix(theme::Card, theme::CardHi, int(hover * 100));
+                border = theme::mix(theme::Line, theme::LineStrong, int(hover * 100));
                 break;
             case Ghost:
-                fill = (hovered || pressed) ? theme::CardHi : Qt::transparent;
-                label = hovered ? theme::Text : theme::Muted;
+                fill = pressed ? theme::CardHi : tint(theme::CardHi, int(190 * hover));
+                label = theme::mix(theme::Muted, theme::Text, int(hover * 100));
                 break;
             case GhostDanger:
-                fill = (hovered || pressed) ? tint(theme::Err, 32) : Qt::transparent;
-                label = hovered ? theme::Err : theme::Muted;
+                fill = tint(theme::Err, int(38 * hover));
+                label = theme::mix(theme::Muted, theme::Err, int(hover * 100));
                 break;
             case Segment:
-                fill = checked ? theme::mix(theme::Card, theme::Accent, 22) : theme::Input;
-                border = checked ? theme::mix(theme::Line, theme::Accent, 55) : theme::Line;
-                label = checked ? theme::AccentHi : (hovered ? theme::Text : theme::Muted);
+                fill = checked ? theme::mix(theme::Card, theme::Accent, 22)
+                               : theme::mix(theme::Input, theme::CardHi, int(hover * 100));
+                border = checked ? theme::mix(theme::Line, theme::Accent, 55)
+                                 : theme::mix(theme::Line, theme::LineStrong, int(hover * 100));
+                label = checked ? theme::AccentHi : theme::mix(theme::Muted, theme::Text, int(hover * 100));
                 break;
             case IconOnly:
-                fill = (hovered || pressed) ? theme::CardHi : Qt::transparent;
-                label = hovered ? theme::Text : theme::Muted;
+                fill = tint(theme::CardHi, int(200 * hover));
+                label = theme::mix(theme::Muted, theme::Text, int(hover * 100));
                 break;
         }
 
@@ -497,6 +548,18 @@ class Button : public QPushButton {
         }
     }
 
+    void enterEvent(QEnterEvent* event) override
+    {
+        QPushButton::enterEvent(event);
+        animateHover(1.0);
+    }
+
+    void leaveEvent(QEvent* event) override
+    {
+        QPushButton::leaveEvent(event);
+        animateHover(0.0);
+    }
+
    public:
     void setGlyph(theme::Icon icon)
     {
@@ -538,10 +601,29 @@ class Button : public QPushButton {
     }
 
    private:
+    void animateHover(qreal target)
+    {
+        if (!m_hoverAnim) {
+            m_hoverAnim = new QVariantAnimation(this);
+            m_hoverAnim->setDuration(140);
+            m_hoverAnim->setEasingCurve(QEasingCurve::OutCubic);
+            connect(m_hoverAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
+                m_hover = value.toReal();
+                update();
+            });
+        }
+        m_hoverAnim->stop();
+        m_hoverAnim->setStartValue(m_hover);
+        m_hoverAnim->setEndValue(target);
+        m_hoverAnim->start();
+    }
+
     Variant m_variant;
     theme::Icon m_icon = theme::Icon::Info;
     bool m_hasIcon = false;
     bool m_center = true;
+    qreal m_hover = 0.0;
+    QVariantAnimation* m_hoverAnim = nullptr;
     std::function<void(QPainter&, const QRectF&, const QColor&)> m_painter;
 };
 
@@ -613,6 +695,7 @@ class Switch : public QCheckBox {
         setFont(theme::ui(13));
         setMinimumHeight(30);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        connect(this, &QCheckBox::toggled, this, [this](bool on) { animateKnob(on ? 1.0 : 0.0); });
     }
 
     QSize sizeHint() const override
@@ -627,12 +710,13 @@ class Switch : public QCheckBox {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing, true);
 
-        const bool on = isChecked();
         const bool hovered = underMouse() && isEnabled();
         const QRectF track(0.5, (height() - 20) / 2.0, 36, 20);
 
-        QColor trackColor = on ? theme::Accent : theme::mix(theme::Input, theme::Text, hovered ? 26 : 18);
-        QColor border = on ? theme::Accent : theme::Line;
+        QColor trackColor = theme::mix(theme::Input, theme::Accent, int(m_knob * 100));
+        if (hovered)
+            trackColor = theme::mix(trackColor, QColor(Qt::white), 8);
+        QColor border = theme::mix(theme::Line, theme::Accent, int(m_knob * 100));
         if (!isEnabled()) {
             trackColor = theme::Input;
             border = theme::Line;
@@ -642,14 +726,57 @@ class Switch : public QCheckBox {
         painter.setBrush(trackColor);
         painter.drawRoundedRect(track, 10, 10);
 
-        const qreal knobX = on ? track.right() - 10 : track.left() + 10;
+        const qreal knobX = track.left() + 10 + (track.width() - 20) * m_knob;
         painter.setPen(Qt::NoPen);
-        painter.setBrush(isEnabled() ? (on ? QColor(Qt::white) : theme::Muted) : theme::Dim);
+        painter.setBrush(isEnabled() ? theme::mix(theme::Muted, QColor(Qt::white), int(m_knob * 100)) : theme::Dim);
         painter.drawEllipse(QPointF(knobX, track.center().y()), 6.5, 6.5);
 
         painter.setFont(font());
         painter.setPen(isEnabled() ? (hovered ? theme::Text : theme::Muted) : theme::Dim);
         painter.drawText(QRectF(48, 0, width() - 48, height()), Qt::AlignVCenter | Qt::AlignLeft, text());
+    }
+
+   private:
+    void animateKnob(qreal target)
+    {
+        if (!m_knobAnim) {
+            m_knobAnim = new QVariantAnimation(this);
+            m_knobAnim->setDuration(150);
+            m_knobAnim->setEasingCurve(QEasingCurve::OutCubic);
+            connect(m_knobAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
+                m_knob = value.toReal();
+                update();
+            });
+        }
+        m_knobAnim->stop();
+        m_knobAnim->setStartValue(m_knob);
+        m_knobAnim->setEndValue(target);
+        m_knobAnim->start();
+    }
+
+    qreal m_knob = 0.0;
+    QVariantAnimation* m_knobAnim = nullptr;
+};
+
+/// Darkens the page behind the skin drawer and closes it on a click.
+class Scrim : public QWidget {
+   public:
+    explicit Scrim(QWidget* parent = nullptr) : QWidget(parent) {}
+
+    std::function<void()> onClick;
+
+   protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter painter(this);
+        painter.fillRect(rect(), QColor(3, 6, 10, 156));
+    }
+
+    void mousePressEvent(QMouseEvent* event) override
+    {
+        if (onClick)
+            onClick();
+        QWidget::mousePressEvent(event);
     }
 };
 
@@ -668,19 +795,34 @@ class NavButton : public QPushButton {
     }
 
    protected:
+    void enterEvent(QEnterEvent* event) override
+    {
+        QPushButton::enterEvent(event);
+        animateHover(1.0);
+    }
+
+    void leaveEvent(QEvent* event) override
+    {
+        QPushButton::leaveEvent(event);
+        animateHover(0.0);
+    }
+
     void paintEvent(QPaintEvent*) override
     {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing, true);
 
         const bool active = isChecked();
-        const bool hovered = underMouse();
+        const qreal hover = m_hover;
 
-        if (active || hovered) {
+        if (active || hover > 0.01) {
             const QRectF area = QRectF(rect()).adjusted(0, 1, 0, -1);
             painter.setPen(Qt::NoPen);
-            painter.setBrush(active ? theme::mix(theme::Sidebar, theme::Accent, 20)
-                                    : theme::mix(theme::Sidebar, QColor(Qt::white), 4));
+            if (active)
+                painter.setBrush(theme::mix(theme::mix(theme::Sidebar, theme::Accent, 20), theme::Accent,
+                                            int(hover * 8)));
+            else
+                painter.setBrush(theme::mix(theme::Sidebar, QColor(Qt::white), int(3 + 5 * hover)));
             painter.drawRoundedRect(area, theme::RadiusSmall, theme::RadiusSmall);
         }
         if (active) {
@@ -689,16 +831,35 @@ class NavButton : public QPushButton {
             painter.drawRoundedRect(QRectF(0, 11, 3, 18), 1.5, 1.5);
         }
 
-        const QColor iconColor = active ? theme::AccentHi : (hovered ? theme::Muted : theme::Dim);
+        const QColor iconColor = active ? theme::AccentHi : theme::mix(theme::Dim, theme::Muted, int(hover * 100));
         theme::paintIcon(painter, m_icon, QRectF(16, (height() - 18) / 2.0, 18, 18), iconColor, 1.6);
 
         painter.setFont(font());
-        painter.setPen(active ? theme::Text : (hovered ? theme::Text : theme::Muted));
+        painter.setPen(active ? theme::Text : theme::mix(theme::Muted, theme::Text, int(hover * 100)));
         painter.drawText(QRectF(44, 0, width() - 54, height()), Qt::AlignVCenter | Qt::AlignLeft, text());
     }
 
    private:
+    void animateHover(qreal target)
+    {
+        if (!m_hoverAnim) {
+            m_hoverAnim = new QVariantAnimation(this);
+            m_hoverAnim->setDuration(140);
+            m_hoverAnim->setEasingCurve(QEasingCurve::OutCubic);
+            connect(m_hoverAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
+                m_hover = value.toReal();
+                update();
+            });
+        }
+        m_hoverAnim->stop();
+        m_hoverAnim->setStartValue(m_hover);
+        m_hoverAnim->setEndValue(target);
+        m_hoverAnim->start();
+    }
+
     theme::Icon m_icon;
+    qreal m_hover = 0.0;
+    QVariantAnimation* m_hoverAnim = nullptr;
 };
 
 QPixmap artPixmap(const QString& name)
@@ -1006,6 +1167,7 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
 
     // -------------------------------------------------------------- title bar
     auto* top = new QFrame(this);
+    top->setObjectName(QStringLiteral("berryTitleBar"));
     top->setFixedHeight(48);
     top->setStyleSheet(QStringLiteral("background:#0B0E14; border:none;"));
     auto* topRow = new QHBoxLayout(top);
@@ -1056,7 +1218,6 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
     topRow->addWidget(maximize);
     topRow->addWidget(close);
     root->addWidget(top);
-    top->installEventFilter(new TitleDragFilter(this));
 
     // ---------------------------------------------------------------- sidebar
     auto* body = new QWidget(this);
@@ -1085,8 +1246,9 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
         theme::Icon icon;
     };
     const QVector<NavEntry> navEntries{
-        { tr("Главная"), theme::Icon::Home },       { tr("Скины"), theme::Icon::Shirt },
-        { tr("Настройки"), theme::Icon::Sliders },  { tr("Диагностика"), theme::Icon::Pulse },
+        { tr("Главная"), theme::Icon::Home },
+        { tr("Настройки"), theme::Icon::Sliders },
+        { tr("Диагностика"), theme::Icon::Pulse },
         { tr("О лаунчере"), theme::Icon::Info },
     };
 
@@ -1148,7 +1310,6 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
     contentLayout->setSpacing(0);
 
     m_pages->addWidget(buildHome());
-    m_pages->addWidget(buildSkins());
     m_pages->addWidget(buildSettings());
     m_pages->addWidget(buildDiagnostics());
     m_pages->addWidget(buildAbout());
@@ -1162,6 +1323,28 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
     bodyRow->addWidget(content, 1);
     root->addWidget(body, 1);
 
+    // The skin library is a layer over the window, not a page of its own.
+    buildSkinDrawer();
+
+    m_ambient = new QTimer(this);
+    m_ambient->setInterval(40);
+    connect(m_ambient, &QTimer::timeout, this, [this] {
+        if (!isVisible() || isMinimized())
+            return;
+        m_ambientPhase += 0.045;
+        if (m_ambientPhase > 6.283185307179586)
+            m_ambientPhase -= 6.283185307179586;
+        update();
+    });
+    m_ambient->start();
+
+    auto* escape = new QShortcut(QKeySequence(Qt::Key_Escape), this);
+    escape->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(escape, &QShortcut::activated, this, [this] {
+        if (m_drawerOpen)
+            toggleSkinDrawer(false);
+    });
+
     // ------------------------------------------------------------------ state
     if (m_shot) {
         setPill(m_chip, tr("Готово к игре"), ToneOk);
@@ -1174,7 +1357,7 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
         m_progress->hide();
         m_retry->hide();
         setStatusLabel(m_authStatus, tr("Вход выполнен. Ник в вайтлисте."), theme::Ok);
-        setStatusLabel(m_skinStatus, tr("Quick Skin готов: изменения видны игре сразу."), theme::Ok);
+        setStatusLabel(m_skinStatus, tr("Скины готовы: изменения видны в игре сразу."), theme::Ok);
         if (m_navAccountName)
             m_navAccountName->setText(QStringLiteral("Steve"));
         if (m_navAccountState)
@@ -1412,31 +1595,46 @@ void Panel::paintEvent(QPaintEvent*)
     QPainter painter(this);
     painter.fillRect(rect(), theme::Window);
 
-    // The pack's own item sprites, scattered faintly behind the pages: the
-    // launcher belongs to this server, not to Prism Launcher.
+    // A berry glow that slowly breathes and pack sprites that drift: small
+    // motion keeps the flat dark surface alive without pulling attention.
+    const qreal breathe = 0.5 + 0.5 * std::sin(m_ambientPhase);
+    QRadialGradient glow(QPointF(width() * 0.82, height() * 0.12), qMax<qreal>(300.0, width() * 0.45));
+    QColor glowColor = theme::Accent;
+    glowColor.setAlpha(int(20 + 14 * breathe));
+    glow.setColorAt(0.0, glowColor);
+    glowColor.setAlpha(0);
+    glow.setColorAt(1.0, glowColor);
+    painter.fillRect(rect(), glow);
+
     static const char* const names[] = { "slime_jelly", "creeper_candy", "spider_sweet",
                                          "confetti_dragee", "earth_brownie", "emerald_candy" };
     struct Spot {
         qreal x;
         qreal y;
         int size;
+        qreal phase;
     };
     static const Spot spots[] = {
-        { 0.70, 0.08, 58 }, { 0.88, 0.30, 38 }, { 0.65, 0.58, 30 },
-        { 0.82, 0.76, 50 }, { 0.60, 0.90, 24 }, { 0.95, 0.56, 28 },
+        { 0.70, 0.08, 58, 0.0 }, { 0.88, 0.30, 38, 1.7 }, { 0.65, 0.58, 30, 3.1 },
+        { 0.82, 0.76, 50, 4.4 }, { 0.60, 0.90, 24, 5.6 }, { 0.95, 0.56, 28, 2.3 },
     };
 
-    painter.setOpacity(0.14);
+    painter.setRenderHint(QPainter::Antialiasing, true);
     for (int i = 0; i < int(sizeof(spots) / sizeof(spots[0])); ++i) {
         const QPixmap pixmap = artPixmap(QString::fromLatin1(names[i]));
         if (pixmap.isNull())
             continue;
+        const qreal wave = std::sin(m_ambientPhase + spots[i].phase);
+        const qreal drift = std::cos(m_ambientPhase * 0.7 + spots[i].phase);
         const int size = spots[i].size;
-        painter.drawPixmap(QPointF(width() * spots[i].x - size / 2.0, height() * spots[i].y - size / 2.0),
+        const QPointF center(width() * spots[i].x + drift * 6.0, height() * spots[i].y + wave * 10.0);
+        painter.setOpacity(0.12 + 0.05 * (0.5 + 0.5 * wave));
+        painter.drawPixmap(QPointF(center.x() - size / 2.0, center.y() - size / 2.0),
                            pixmap.scaled(size, size, Qt::KeepAspectRatio, Qt::FastTransformation));
     }
     painter.setOpacity(1.0);
 }
+
 void Panel::capturePages(const QString& dir)
 {
     if (!m_pages)
@@ -1447,6 +1645,14 @@ void Panel::capturePages(const QString& dir)
         QCoreApplication::processEvents();
         QApplication::processEvents();
         grab().save(QStringLiteral("%1/page-%2.png").arg(dir).arg(i));
+    }
+    if (m_drawer) {
+        goToPage(0);
+        toggleSkinDrawer(true);
+        QCoreApplication::processEvents();
+        QApplication::processEvents();
+        grab().save(QStringLiteral("%1/page-drawer.png").arg(dir));
+        toggleSkinDrawer(false);
     }
 }
 
@@ -1610,8 +1816,9 @@ QWidget* Panel::buildHome()
     m_skinPreview->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     skinLayout->addWidget(m_skinPreview, 1);
 
-    auto* openSkins = button(tr("Все скины"), skinCard, Button::Secondary, theme::Icon::Shirt, true);
-    connect(openSkins, &QPushButton::clicked, this, [this] { goToPage(1); });
+    auto* openSkins = button(tr("Скины"), skinCard, Button::Secondary, theme::Icon::Shirt, true);
+    openSkins->setToolTip(tr("Открыть панель скинов"));
+    connect(openSkins, &QPushButton::clicked, this, [this] { toggleSkinDrawer(!m_drawerOpen); });
     skinLayout->addWidget(openSkins);
 
     heroRow->addWidget(skinCard, 0);
@@ -1640,97 +1847,107 @@ QWidget* Panel::buildHome()
     return page(content);
 }
 
-QWidget* Panel::buildSkins()
+QWidget* Panel::buildSkinDrawer()
 {
-    auto* content = new QWidget;
+    m_drawerScrim = new Scrim(this);
+    m_drawerScrim->hide();
+    static_cast<Scrim*>(m_drawerScrim)->onClick = [this] { toggleSkinDrawer(false); };
+    m_scrimEffect = new QGraphicsOpacityEffect(m_drawerScrim);
+    m_scrimEffect->setOpacity(0.0);
+    m_drawerScrim->setGraphicsEffect(m_scrimEffect);
+
+    m_drawer = new Card(Card::Flat, this);
+    m_drawer->hide();
+    auto* outer = new QVBoxLayout(m_drawer);
+    outer->setContentsMargins(1, 1, 1, 1);
+    outer->setSpacing(0);
+
+    auto* scroll = new QScrollArea(m_drawer);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setStyleSheet(QStringLiteral("QScrollArea{background:transparent;border:none;}"));
+    scroll->viewport()->setAutoFillBackground(false);
+
+    auto* content = new QWidget(scroll);
+    content->setAttribute(Qt::WA_StyledBackground, false);
+    content->setStyleSheet(QStringLiteral("background:transparent;"));
     auto* layout = new QVBoxLayout(content);
-    layout->setContentsMargins(30, 26, 30, 26);
-    layout->setSpacing(16);
+    layout->setContentsMargins(18, 16, 18, 16);
+    layout->setSpacing(12);
 
-    layout->addWidget(pageHeader(content, tr("Скины"), QString()));
+    auto* head = new QHBoxLayout;
+    head->setSpacing(8);
+    head->addWidget(textLabel(tr("Скины"), 20, QFont::DemiBold, theme::Text, content), 1);
+    auto* closeDrawer = button(QString(), content, Button::IconOnly, theme::Icon::Close, true);
+    closeDrawer->setFixedSize(34, 30);
+    closeDrawer->setToolTip(tr("Закрыть"));
+    connect(closeDrawer, &QPushButton::clicked, this, [this] { toggleSkinDrawer(false); });
+    head->addWidget(closeDrawer, 0, Qt::AlignVCenter);
+    layout->addLayout(head);
 
-    auto* modelCard = new Card(Card::Flat, content);
-    auto* modelLayout = new QHBoxLayout(modelCard);
-    modelLayout->setContentsMargins(20, 14, 20, 14);
-    modelLayout->setSpacing(12);
-    modelLayout->addWidget(textLabel(tr("Модель"), 13, QFont::DemiBold, theme::Text, modelCard), 0,
-                           Qt::AlignVCenter);
-    modelLayout->addSpacing(6);
-
-    auto* modelGroup = new QButtonGroup(modelCard);
+    auto* modelGroup = new QButtonGroup(content);
     modelGroup->setExclusive(true);
+    auto* modelRow = new QHBoxLayout;
+    modelRow->setSpacing(8);
     const auto addModel = [&](const QString& text, const QString& value) {
-        auto* b = button(text, modelCard, Button::Segment);
+        auto* b = button(text, content, Button::Segment);
         b->setCheckable(true);
         modelGroup->addButton(b);
         connect(b, &QPushButton::clicked, this, [this, value] {
             Skins::setModel(value);
             refreshSkins();
         });
-        modelLayout->addWidget(b);
+        modelRow->addWidget(b, 1);
         return b;
     };
     m_modelAuto = addModel(tr("Авто"), QStringLiteral("auto"));
     m_modelClassic = addModel(tr("Классическая"), QStringLiteral("classic"));
     m_modelSlim = addModel(tr("Тонкая"), QStringLiteral("slim"));
-    modelLayout->addStretch(1);
-    modelLayout->addWidget(art(modelCard, QStringLiteral("ghost_sweet"), 24), 0, Qt::AlignVCenter);
-    layout->addWidget(modelCard);
+    layout->addLayout(modelRow);
 
-    auto* columns = new QHBoxLayout;
-    columns->setSpacing(16);
-
-    auto* previewCard = new Card(Card::Flat, content);
-    previewCard->setFixedWidth(360);
-    auto* previewLayout = new QVBoxLayout(previewCard);
-    previewLayout->setContentsMargins(14, 14, 14, 14);
-    previewLayout->setSpacing(8);
-    m_skinPagePreview = new Skin3D(previewCard);
-    m_skinPagePreview->setMinimumHeight(460);
+    m_skinPagePreview = new Skin3D(content);
+    m_skinPagePreview->setFixedHeight(340);
     m_skinPagePreview->setToolTip(tr("Крути модель мышью, двойной клик — сброс"));
-    m_skinPagePreview->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    previewLayout->addWidget(m_skinPagePreview, 1);
-    columns->addWidget(previewCard, 0);
+    m_skinPagePreview->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    layout->addWidget(m_skinPagePreview);
 
-    auto* skinCard = new Card(Card::Flat, content);
-    auto* skinLayout = new QVBoxLayout(skinCard);
-    skinLayout->setContentsMargins(18, 16, 18, 16);
-    skinLayout->setSpacing(10);
-    auto* skinHead = new QHBoxLayout;
-    skinHead->setSpacing(8);
-    skinHead->addWidget(textLabel(tr("Скины"), 13, QFont::DemiBold, theme::Text, skinCard), 0,
-                        Qt::AlignVCenter);
-    skinHead->addStretch(1);
-    auto* pickSkin = button(tr("Файл"), skinCard, Button::Ghost, theme::Icon::Folder, true);
-    pickSkin->setFixedHeight(32);
-    connect(pickSkin, &QPushButton::clicked, this, &Panel::pickSkin);
-    auto* applySkin = button(tr("Применить"), skinCard, Button::Primary);
-    applySkin->setFixedHeight(34);
-    connect(applySkin, &QPushButton::clicked, this, &Panel::applySelectedSkin);
-    skinHead->addWidget(pickSkin);
-    skinHead->addWidget(applySkin);
-    skinLayout->addLayout(skinHead);
+    auto* skinActions = new QHBoxLayout;
+    skinActions->setSpacing(8);
+    auto* pickSkinButton = button(tr("Файл"), content, Button::Ghost, theme::Icon::Folder, true);
+    pickSkinButton->setFixedHeight(36);
+    connect(pickSkinButton, &QPushButton::clicked, this, &Panel::pickSkin);
+    auto* applySkinButton = button(tr("Применить"), content, Button::Primary);
+    applySkinButton->setFixedHeight(36);
+    connect(applySkinButton, &QPushButton::clicked, this, &Panel::applySelectedSkin);
+    skinActions->addWidget(pickSkinButton);
+    skinActions->addWidget(applySkinButton, 1);
+    layout->addLayout(skinActions);
 
-    m_skinList = new QListWidget(skinCard);
+    m_skinList = new QListWidget(content);
     m_skinList->setFont(theme::ui(13));
     m_skinList->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_skinList->setMinimumWidth(0);
-    m_skinList->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
-    skinLayout->addWidget(m_skinList, 1);
-    columns->addWidget(skinCard, 3);
+    m_skinList->setFixedHeight(148);
+    m_skinList->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    layout->addWidget(m_skinList);
 
-    auto* capeCard = new Card(Card::Flat, content);
-    auto* capeLayout = new QVBoxLayout(capeCard);
-    capeLayout->setContentsMargins(18, 16, 18, 16);
-    capeLayout->setSpacing(10);
-    capeLayout->addWidget(textLabel(tr("Плащи"), 13, QFont::DemiBold, theme::Text, capeCard));
+    layout->addWidget(divider(content));
 
-    auto* capeButtons = new QHBoxLayout;
-    capeButtons->setSpacing(6);
-    auto* pickCape = button(tr("Файл"), capeCard, Button::Ghost, theme::Icon::Folder, true);
-    pickCape->setFixedHeight(32);
-    connect(pickCape, &QPushButton::clicked, this, &Panel::pickCape);
-    auto* applyCape = button(tr("Включить"), capeCard, Button::Secondary);
+    auto* capeHead = new QHBoxLayout;
+    capeHead->setSpacing(6);
+    capeHead->addWidget(textLabel(tr("Плащи"), 13, QFont::DemiBold, theme::Text, content), 1);
+    auto* clearCape = button(QString(), content, Button::IconOnly, theme::Icon::Trash, true);
+    clearCape->setFixedSize(34, 30);
+    clearCape->setToolTip(tr("Убрать плащ"));
+    connect(clearCape, &QPushButton::clicked, this, [this] {
+        Skins::clearCape();
+        setStatusLabel(m_skinStatus, tr("Плащ выключен."), theme::Ok);
+        refreshSkins();
+    });
+    auto* pickCapeButton = button(tr("Файл"), content, Button::Ghost, theme::Icon::Folder, true);
+    pickCapeButton->setFixedHeight(32);
+    connect(pickCapeButton, &QPushButton::clicked, this, &Panel::pickCape);
+    auto* applyCape = button(tr("Включить"), content, Button::Secondary);
     applyCape->setFixedHeight(32);
     connect(applyCape, &QPushButton::clicked, this, [this] {
         auto* item = m_capeList ? m_capeList->currentItem() : nullptr;
@@ -1746,42 +1963,110 @@ QWidget* Panel::buildSkins()
         setStatusLabel(m_skinStatus, tr("Плащ включён."), theme::Ok);
         refreshSkins();
     });
-    auto* clearCape = button(QString(), capeCard, Button::IconOnly, theme::Icon::Trash, true);
-    clearCape->setFixedSize(34, 32);
-    clearCape->setToolTip(tr("Убрать плащ"));
-    connect(clearCape, &QPushButton::clicked, this, [this] {
-        Skins::clearCape();
-        setStatusLabel(m_skinStatus, tr("Плащ выключен."), theme::Ok);
-        refreshSkins();
-    });
-    capeButtons->addWidget(pickCape);
-    capeButtons->addWidget(applyCape);
-    capeButtons->addWidget(clearCape);
-    capeButtons->addStretch(1);
-    capeLayout->addLayout(capeButtons);
+    capeHead->addWidget(pickCapeButton);
+    capeHead->addWidget(applyCape);
+    capeHead->addWidget(clearCape);
+    layout->addLayout(capeHead);
 
-    m_capeList = new QListWidget(capeCard);
+    m_capeList = new QListWidget(content);
     m_capeList->setFont(theme::ui(13));
     m_capeList->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_capeList->setMinimumWidth(0);
-    m_capeList->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
-    capeLayout->addWidget(m_capeList, 1);
-    columns->addWidget(capeCard, 2);
-
-    layout->addLayout(columns, 1);
+    m_capeList->setFixedHeight(110);
+    m_capeList->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    layout->addWidget(m_capeList);
 
     m_skinStatus = new QLabel(content);
     m_skinStatus->setWordWrap(true);
-    setStatusLabel(m_skinStatus, tr("Quick Skin проверяется…"), theme::Dim);
+    setStatusLabel(m_skinStatus, tr("Проверяю скины…"), theme::Dim);
     layout->addWidget(m_skinStatus);
+    layout->addStretch(1);
 
     connect(m_skinList, &QListWidget::itemSelectionChanged, this, [this] {
         if (auto* item = m_skinList->currentItem())
             refreshSkinPreview(item->data(Qt::UserRole).toString());
     });
 
-    return page(content);
+    scroll->setWidget(content);
+    outer->addWidget(scroll);
+
+    m_drawerSlide = new QPropertyAnimation(m_drawer, "geometry", this);
+    m_drawerSlide->setDuration(260);
+    m_drawerSlide->setEasingCurve(QEasingCurve::OutCubic);
+    connect(m_drawerSlide, &QPropertyAnimation::finished, this, [this] {
+        if (!m_drawerOpen && m_drawer) {
+            m_drawer->hide();
+            if (m_drawerScrim)
+                m_drawerScrim->hide();
+        }
+    });
+
+    m_drawerFade = new QPropertyAnimation(m_scrimEffect, "opacity", this);
+    m_drawerFade->setDuration(220);
+    m_drawerFade->setEasingCurve(QEasingCurve::OutCubic);
+
+    return m_drawer;
 }
+
+void Panel::layoutSkinDrawer()
+{
+    if (!m_drawer || !m_drawerScrim)
+        return;
+    constexpr int top = 48;
+    constexpr int margin = 12;
+    const int drawerWidth = qMin(430, qMax(330, width() - margin * 2));
+    m_drawerScrim->setGeometry(0, top, width(), qMax(0, height() - top));
+    m_drawerRect = QRect(width() - drawerWidth - margin, top + margin, drawerWidth,
+                         qMax(0, height() - top - margin * 2));
+    if (m_drawerSlide && m_drawerSlide->state() == QAbstractAnimation::Running)
+        return;
+    m_drawer->setGeometry(m_drawerOpen ? m_drawerRect : m_drawerRect.translated(drawerWidth + margin, 0));
+}
+
+void Panel::toggleSkinDrawer(bool open)
+{
+    if (!m_drawer || !m_drawerSlide)
+        return;
+    if (open == m_drawerOpen && m_drawerSlide->state() != QAbstractAnimation::Running) {
+        if (open)
+            refreshSkins();
+        return;
+    }
+
+    layoutSkinDrawer();
+    const QRect openRect = m_drawerRect;
+    const QRect closedRect = openRect.translated(openRect.width() + 24, 0);
+    m_drawerOpen = open;
+
+    if (open) {
+        refreshSkins();
+        m_drawerScrim->show();
+        m_drawerScrim->raise();
+        m_drawer->show();
+        m_drawer->raise();
+    }
+
+    if (m_shot) {
+        m_drawer->setGeometry(open ? openRect : closedRect);
+        if (m_scrimEffect)
+            m_scrimEffect->setOpacity(open ? 1.0 : 0.0);
+        if (!open) {
+            m_drawer->hide();
+            m_drawerScrim->hide();
+        }
+        return;
+    }
+
+    m_drawerSlide->stop();
+    m_drawerSlide->setStartValue(m_drawer->geometry());
+    m_drawerSlide->setEndValue(open ? openRect : closedRect);
+    m_drawerSlide->start();
+
+    m_drawerFade->stop();
+    m_drawerFade->setStartValue(m_scrimEffect->opacity());
+    m_drawerFade->setEndValue(open ? 1.0 : 0.0);
+    m_drawerFade->start();
+}
+
 QString Panel::modelValue() const
 {
     return Skins::model();
@@ -1831,7 +2116,7 @@ void Panel::refreshSkins()
     refreshSkinPreview(current);
 
     if (available.isEmpty())
-        setStatusLabel(m_skinStatus, tr("Quick Skin готов: изменения видны игре без перезапуска лаунчера."), theme::Ok);
+        setStatusLabel(m_skinStatus, tr("Скины готовы: изменения видны в игре без перезапуска лаунчера."), theme::Ok);
 }
 
 void Panel::refreshSkinPreview(const QString& path)
@@ -2236,18 +2521,38 @@ bool Panel::signedIn() const
 
 void Panel::goToPage(int index)
 {
+    if (!m_pages)
+        return;
+    const bool changed = m_pages->currentIndex() != index;
     m_pages->setCurrentIndex(index);
     if (m_nav && m_nav->button(index))
         m_nav->button(index)->setChecked(true);
+    if (changed && !m_shot)
+        fadeInPage(m_pages->currentWidget());
+    if (m_drawerOpen && index != 0)
+        toggleSkinDrawer(false);
     if (index == 0) {
         refreshAuth();
         if (m_nick && !signedIn())
             m_nick->setFocus();
     }
-    if (index == 1)
-        refreshSkins();
-    if (index == 3)
+    if (index == 2)
         refreshDiagnostics();
+}
+
+void Panel::fadeInPage(QWidget* page)
+{
+    if (!page)
+        return;
+    auto* effect = new QGraphicsOpacityEffect(page);
+    page->setGraphicsEffect(effect);
+    auto* animation = new QPropertyAnimation(effect, "opacity", this);
+    animation->setDuration(200);
+    animation->setStartValue(0.0);
+    animation->setEndValue(1.0);
+    animation->setEasingCurve(QEasingCurve::OutCubic);
+    connect(animation, &QPropertyAnimation::finished, page, [page] { page->setGraphicsEffect(nullptr); });
+    animation->start(QAbstractAnimation::DeleteWhenStopped);
 }
 void Panel::refreshAuth()
 {
@@ -2593,7 +2898,7 @@ void Panel::onJoin()
 }
 void Panel::pickSkin()
 {
-    const QString file = QFileDialog::getOpenFileName(this, tr("Скин для Quick Skin"), QString(),
+    const QString file = QFileDialog::getOpenFileName(this, tr("Выбери скин"), QString(),
                                                       tr("Изображения (*.png *.gif)"), nullptr,
                                                       QFileDialog::DontUseNativeDialog);
     if (file.isEmpty())
@@ -2630,7 +2935,7 @@ void Panel::applySelectedSkin()
 
 void Panel::pickCape()
 {
-    const QString file = QFileDialog::getOpenFileName(this, tr("Плащ для Quick Skin"), QString(),
+    const QString file = QFileDialog::getOpenFileName(this, tr("Выбери плащ"), QString(),
                                                       tr("Изображения (*.png *.gif)"), nullptr,
                                                       QFileDialog::DontUseNativeDialog);
     if (file.isEmpty())
@@ -2665,6 +2970,17 @@ void Panel::showToast(const QString& text)
     repositionToast();
     if (m_toastTimer)
         m_toastTimer->start();
+    if (!m_shot) {
+        auto* effect = new QGraphicsOpacityEffect(m_toast);
+        m_toast->setGraphicsEffect(effect);
+        auto* animation = new QPropertyAnimation(effect, "opacity", this);
+        animation->setDuration(180);
+        animation->setStartValue(0.0);
+        animation->setEndValue(1.0);
+        animation->setEasingCurve(QEasingCurve::OutCubic);
+        connect(animation, &QPropertyAnimation::finished, m_toast, [this] { m_toast->setGraphicsEffect(nullptr); });
+        animation->start(QAbstractAnimation::DeleteWhenStopped);
+    }
 }
 
 void Panel::repositionToast()
@@ -2682,6 +2998,7 @@ void Panel::repositionToast()
 void Panel::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
+    layoutSkinDrawer();
     repositionToast();
 }
 
@@ -2805,8 +3122,8 @@ void installSoloUi(QMainWindow* window)
         window->showMaximized();
 
 #ifdef Q_OS_WIN
-    FramelessResizeFilter::ensureResizeFrame(reinterpret_cast<HWND>(window->winId()));
-    qApp->installNativeEventFilter(new FramelessResizeFilter(window));
+    FramelessFrameFilter::ensureFrame(reinterpret_cast<HWND>(window->winId()));
+    qApp->installNativeEventFilter(new FramelessFrameFilter(window));
 #endif
 
     // Closing hides to the tray, so MainWindow never saves its own geometry:
