@@ -2638,7 +2638,11 @@ void Panel::removeLegacyAutomodpack()
 
     const QDir game(root);
     const QDir mods(game.filePath(QStringLiteral("mods")));
-    const QStringList jars = mods.entryList({ QStringLiteral("automodpack*.jar") }, QDir::Files);
+    // automodpack: replaced by packwiz. pop_up_emotes 1.5.6: crashes on game
+    // init with "Cannot get config value before config is loaded" and is not
+    // part of the pack, so every leftover copy has to go.
+    const QStringList jars = mods.entryList({ QStringLiteral("automodpack*.jar"), QStringLiteral("pop_up_emotes*.jar") },
+                                            QDir::Files);
     const QString legacy = game.filePath(QStringLiteral("automodpack"));
     if (jars.isEmpty() && !QFileInfo::exists(legacy))
         return;
@@ -2657,7 +2661,7 @@ void Panel::removeLegacyAutomodpack()
             QDir(target).removeRecursively();
         QDir().rename(legacy, target);
     }
-    notice(tr("Убран старый AutoModpack: обновления идут из пака."));
+    notice(tr("Убраны устаревшие моды, ломавшие запуск."));
 }
 
 void Panel::pushInstance()
