@@ -296,7 +296,7 @@ void PublishDialog::buildUi()
     body->setSpacing(14);
 
     m_side = new QListWidget(this);
-    m_side->setFixedWidth(212);
+    m_side->setFixedWidth(236);
     m_side->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_side->setTextElideMode(Qt::ElideRight);
     m_side->setWordWrap(false);
@@ -402,8 +402,9 @@ void PublishDialog::buildUi()
     });
 
     theme::apply(this);
-    // The sidebar is a fixed list; the theme's scrollbar styling makes a
-    // pointless horizontal bar visible even when ScrollBarAlwaysOff is set.
+    // The sidebar is a fixed list; Qt still shows a horizontal scrollbar after
+    // the theme stylesheet and later layout passes, so collapse it for good.
+    m_side->horizontalScrollBar()->setFixedHeight(0);
     m_side->horizontalScrollBar()->hide();
 }
 
@@ -452,6 +453,11 @@ void PublishDialog::populate()
     }
 
     m_populating = false;
+    if (m_side) {
+        m_side->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        m_side->horizontalScrollBar()->setFixedHeight(0);
+        m_side->horizontalScrollBar()->hide();
+    }
     if (m_tree->topLevelItemCount() > 0)
         m_tree->setCurrentItem(m_tree->topLevelItem(0));
     refreshSummary();
