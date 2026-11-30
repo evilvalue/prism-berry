@@ -64,6 +64,18 @@ QString field(const QString& text, const QString& key)
     return match.hasMatch() ? match.captured(1) : QString();
 }
 
+/// Stable identifier for a file/mods key: letters and digits only, lower case.
+QString slug(const QString& value)
+{
+    QString out;
+    out.reserve(value.size());
+    for (const QChar character : value) {
+        if (character.isLetterOrNumber())
+            out.append(character.toLower());
+    }
+    return out;
+}
+
 QString humanSize(qint64 bytes)
 {
     if (bytes <= 0)
@@ -247,6 +259,7 @@ void BerryPublishPage::openedImpl()
     loadState();
     scan();
     populate();
+    loadClients();
 }
 
 QString BerryPublishPage::stateKey(Category category)
@@ -400,7 +413,7 @@ void BerryPublishPage::showPreviewTab()
 {
     if (!m_tabs)
         return;
-    m_tabs->setCurrentIndex(1);
+    m_tabs->setCurrentIndex(2);
     buildPreview();
 }
 
@@ -470,6 +483,7 @@ void BerryPublishPage::buildUi()
     m_tabs = new QTabWidget(this);
     m_tabs->setDocumentMode(true);
     m_tabs->addTab(buildFilesPage(), tr("Файлы"));
+    m_tabs->addTab(buildClientsPage(), tr("Клиентские"));
     m_tabs->addTab(buildPreviewPage(), tr("Предпросмотр"));
     root->addWidget(m_tabs, 1);
 
@@ -558,7 +572,7 @@ void BerryPublishPage::buildUi()
     connect(m_none, &QPushButton::clicked, this, [this] { setCategorySelected(false); });
     connect(m_confirm, &QCheckBox::toggled, this, [this] { refreshSummary(); });
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
-        if (index == 1)
+        if (index == 2)
             buildPreview();
     });
     connect(m_publish, &QPushButton::clicked, this, &BerryPublishPage::publish);
@@ -677,6 +691,311 @@ QWidget* BerryPublishPage::buildFilesPage()
     layout->addWidget(m_confirm);
 
     return page;
+}
+
+QWidget* BerryPublishPage::buildClientsPage()
+{
+    auto* page = new QWidget(this);
+    auto* layout = new QVBoxLayout(page);
+    layout->setContentsMargins(10, 10, 10, 10);
+    layout->setSpacing(8);
+
+    auto* intro = new QLabel(tr("Что игроки могут включать у себя сами. Список хранится в паке (berry-clients.json): "
+                                "добавил мод — он появился у всех после обновления, убрал — исчез из настроек. "
+                                "«Вкл по умолчанию» — с каким состоянием мод приходит игроку; если он его переключит, "
+                                "выбор игрока больше не перетирается."),
+                             page);
+    intro->setWordWrap(true);
+    layout->addWidget(intro);
+
+    auto* pickRow = new QHBoxLayout();
+    pickRow->setSpacing(8);
+    m_clientModPick = new QComboBox(page);
+    m_clientModPick->setMinimumWidth(320);
+    pickRow->addWidget(m_clientModPick, 1);
+    auto* add = new QPushButton(tr("Добавить из пака"), page);
+    auto* remove = new QPushButton(tr("Убрать"), page);
+    auto* save = new QPushButton(tr("Сохранить в пак"), page);
+    save->setObjectName(QStringLiteral("primary"));
+    save->setToolTip(tr("Записать berry-clients.json в пак с новой ревизией; игроки получат его при обновлении сборки"));
+    pickRow->addWidget(add);
+    pickRow->addWidget(remove);
+    pickRow->addStretch(1);
+    pickRow->addWidget(save);
+    layout->addLayout(pickRow);
+
+    m_clientMods = new QTreeWidget(page);
+    m_clientMods->setColumnCount(3);
+    m_clientMods->setHeaderLabels({ tr("Мод"), tr("Jar / префикс"), tr("Вкл по умолчанию") });
+    m_clientMods->setRootIsDecorated(false);
+    m_clientMods->setAlternatingRowColors(true);
+    m_clientMods->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed |
+                                  QAbstractItemView::SelectedClicked);
+    m_clientMods->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_clientMods->header()->setSectionResizeMode(1, QHeaderView::Stretch);
+    m_clientMods->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    layout->addWidget(m_clientMods, 1);
+
+    auto* defaults = new QHBoxLayout();
+    defaults->setSpacing(14);
+    m_packsDefault = new QCheckBox(tr("Ресурспаки включены у новых игроков"), page);
+    m_shadersDefault = new QCheckBox(tr("Шейдеры включены у новых игроков"), page);
+    defaults->addWidget(m_packsDefault);
+    defaults->addWidget(m_shadersDefault);
+    defaults->addStretch(1);
+    layout->addLayout(defaults);
+
+    auto* optionsLabel = new QLabel(tr("Опции игроков (options.txt). Принудительная строка применяется один раз — "
+                                        "при новой ревизии сборки; остальные строки и последующие правки игрока не трогаются. "
+                                        "Без галочки строка только документирует значение и ничего не меняет."),
+                                     page);
+    optionsLabel->setWordWrap(true);
+    layout->addWidget(optionsLabel);
+
+    auto* optionButtons = new QHBoxLayout();
+    auto* addOption = new QPushButton(tr("Добавить строку"), page);
+    auto* removeOption = new QPushButton(tr("Убрать строку"), page);
+    optionButtons->addWidget(addOption);
+    optionButtons->addWidget(removeOption);
+    optionButtons->addStretch(1);
+    layout->addLayout(optionButtons);
+
+    m_clientOptions = new QTreeWidget(page);
+    m_clientOptions->setColumnCount(3);
+    m_clientOptions->setHeaderLabels({ tr("Ключ"), tr("Значение"), tr("Принудительно") });
+    m_clientOptions->setRootIsDecorated(false);
+    m_clientOptions->setAlternatingRowColors(true);
+    m_clientOptions->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed |
+                                     QAbstractItemView::SelectedClicked);
+    m_clientOptions->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_clientOptions->header()->setSectionResizeMode(1, QHeaderView::Stretch);
+    m_clientOptions->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    layout->addWidget(m_clientOptions, 1);
+
+    m_clientStatus = new QLabel(tr("Загрузка…"), page);
+    m_clientStatus->setWordWrap(true);
+    m_clientStatus->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
+    layout->addWidget(m_clientStatus);
+
+    connect(add, &QPushButton::clicked, this, &BerryPublishPage::addClientMod);
+    connect(remove, &QPushButton::clicked, this, &BerryPublishPage::removeClientMod);
+    connect(save, &QPushButton::clicked, this, &BerryPublishPage::saveClients);
+    connect(addOption, &QPushButton::clicked, this, &BerryPublishPage::addClientOption);
+    connect(removeOption, &QPushButton::clicked, this, &BerryPublishPage::removeClientOption);
+
+    loadClients();
+    return page;
+}
+
+void BerryPublishPage::addClientMod()
+{
+    if (!m_clientMods || !m_clientModPick)
+        return;
+    const QString prefix = m_clientModPick->currentData().toString();
+    const QString label = m_clientModPick->currentText();
+    if (prefix.isEmpty())
+        return;
+
+    auto* row = new QTreeWidgetItem(m_clientMods);
+    row->setText(0, label);
+    row->setText(1, prefix);
+    row->setFlags(row->flags() | Qt::ItemIsUserCheckable);
+    row->setCheckState(2, Qt::Checked);
+    m_clientMods->setCurrentItem(row);
+    if (m_clientStatus)
+        m_clientStatus->setText(tr("Добавлено: %1. Нажми «Сохранить в пак», чтобы это ушло игрокам.").arg(label));
+}
+
+void BerryPublishPage::removeClientMod()
+{
+    if (!m_clientMods)
+        return;
+    delete m_clientMods->currentItem();
+}
+
+void BerryPublishPage::addClientOption()
+{
+    if (!m_clientOptions)
+        return;
+    auto* row = new QTreeWidgetItem(m_clientOptions);
+    row->setText(0, QStringLiteral("ключ"));
+    row->setText(1, QStringLiteral("значение"));
+    row->setFlags(row->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsEditable);
+    row->setCheckState(2, Qt::Unchecked);
+    m_clientOptions->setCurrentItem(row);
+    m_clientOptions->editItem(row, 0);
+}
+
+void BerryPublishPage::removeClientOption()
+{
+    if (!m_clientOptions)
+        return;
+    delete m_clientOptions->currentItem();
+}
+
+void BerryPublishPage::loadClients()
+{
+    if (!m_clientMods || !m_clientOptions)
+        return;
+
+    const QString path = m_packRoot.isEmpty() ? QString() : QDir(m_packRoot).filePath(QStringLiteral("berry-clients.json"));
+    const QJsonObject root = readJsonObject(path);
+
+    m_clientMods->clear();
+    for (const auto& value : root.value(QStringLiteral("mods")).toArray()) {
+        const QJsonObject item = value.toObject();
+        QStringList prefixes;
+        for (const auto& prefix : item.value(QStringLiteral("prefixes")).toArray())
+            prefixes.append(prefix.toString());
+        if (prefixes.isEmpty())
+            prefixes.append(item.value(QStringLiteral("key")).toString());
+        auto* row = new QTreeWidgetItem(m_clientMods);
+        row->setText(0, item.value(QStringLiteral("label")).toString(item.value(QStringLiteral("key")).toString()));
+        row->setText(1, prefixes.join(QStringLiteral(", ")));
+        row->setFlags(row->flags() | Qt::ItemIsUserCheckable);
+        row->setCheckState(2, item.value(QStringLiteral("default")).toBool(true) ? Qt::Checked : Qt::Unchecked);
+    }
+
+    m_clientOptions->clear();
+    for (const auto& value : root.value(QStringLiteral("options")).toArray()) {
+        const QJsonObject item = value.toObject();
+        auto* row = new QTreeWidgetItem(m_clientOptions);
+        row->setText(0, item.value(QStringLiteral("key")).toString());
+        row->setText(1, item.value(QStringLiteral("value")).toString());
+        row->setFlags(row->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsEditable);
+        row->setCheckState(2, item.value(QStringLiteral("force")).toBool() ? Qt::Checked : Qt::Unchecked);
+    }
+
+    if (m_packsDefault)
+        m_packsDefault->setChecked(root.value(QStringLiteral("packs")).toObject().value(QStringLiteral("default")).toBool(true));
+    if (m_shadersDefault)
+        m_shadersDefault->setChecked(root.value(QStringLiteral("shaders")).toObject().value(QStringLiteral("default")).toBool(false));
+
+    // Jars the pack ships, minus the ones already listed here.
+    if (m_clientModPick) {
+        m_clientModPick->clear();
+        QSet<QString> known;
+        for (int i = 0; i < m_clientMods->topLevelItemCount(); ++i)
+            for (const QString& prefix : m_clientMods->topLevelItem(i)->text(1).split(QLatin1Char(','), Qt::SkipEmptyParts))
+                known.insert(slug(prefix));
+
+        QStringList jars;
+        const QDir modsDir(QDir(m_packRoot).filePath(QStringLiteral("mods")));
+        for (const QString& name : modsDir.entryList({ QStringLiteral("*.jar") }, QDir::Files, QDir::Name))
+            jars.append(name);
+        for (const QString& name : modsDir.entryList({ QStringLiteral("*.pw.toml") }, QDir::Files, QDir::Name)) {
+            QFile meta(modsDir.filePath(name));
+            if (!meta.open(QIODevice::ReadOnly))
+                continue;
+            const QString filename = field(QString::fromUtf8(meta.readAll()), QStringLiteral("filename"));
+            if (!filename.isEmpty())
+                jars.append(filename);
+        }
+
+        for (const QString& jar : jars) {
+            const QString base = QFileInfo(jar).completeBaseName();
+            const QString prefix = base.split(QLatin1Char('-')).first().trimmed();
+            if (prefix.isEmpty() || known.contains(slug(prefix)))
+                continue;
+            m_clientModPick->addItem(base, prefix);
+        }
+    }
+
+    const int revision = root.value(QStringLiteral("revision")).toInt(0);
+    if (m_clientStatus)
+        m_clientStatus->setText(path.isEmpty() || !QFileInfo::exists(path)
+                                    ? tr("berry-clients.json в паке нет — сохранение создаст его.")
+                                    : tr("Из пака: модов %1, управляемых строк %2, ревизия %3")
+                                          .arg(m_clientMods->topLevelItemCount())
+                                          .arg(m_clientOptions->topLevelItemCount())
+                                          .arg(revision));
+}
+
+void BerryPublishPage::saveClients()
+{
+    if (!m_clientMods || !m_clientOptions)
+        return;
+    const QString packToml = m_packRoot.isEmpty() ? QString() : QDir(m_packRoot).filePath(QStringLiteral("pack.toml"));
+    if (!QFileInfo::exists(packToml)) {
+        if (m_clientStatus)
+            m_clientStatus->setText(tr("Пак не найден — проверь PACKWIZ_DIR в develope/.env"));
+        return;
+    }
+
+    const QString path = QDir(m_packRoot).filePath(QStringLiteral("berry-clients.json"));
+    const QJsonObject previous = readJsonObject(path);
+
+    // Keep what the author cannot edit here (download url, hash, file name), so
+    // re-saving the list does not turn a downloadable mod into a bare name.
+    QHash<QString, QJsonObject> known;
+    for (const auto& value : previous.value(QStringLiteral("mods")).toArray()) {
+        const QJsonObject item = value.toObject();
+        known.insert(item.value(QStringLiteral("key")).toString(), item);
+    }
+
+    QJsonArray mods;
+    for (int row = 0; row < m_clientMods->topLevelItemCount(); ++row) {
+        QTreeWidgetItem* item = m_clientMods->topLevelItem(row);
+        const QString label = item->text(0).trimmed();
+        QStringList prefixes;
+        for (const QString& prefix : item->text(1).split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+            const QString clean = prefix.trimmed();
+            if (!clean.isEmpty())
+                prefixes.append(clean);
+        }
+        if (label.isEmpty() || prefixes.isEmpty())
+            continue;
+
+        QJsonObject entry = known.value(slug(prefixes.first()));
+        entry.insert(QStringLiteral("key"), slug(prefixes.first()));
+        entry.insert(QStringLiteral("label"), label);
+        entry.insert(QStringLiteral("prefixes"), QJsonArray::fromStringList(prefixes));
+        entry.insert(QStringLiteral("default"), item->checkState(2) == Qt::Checked);
+        if (!entry.contains(QStringLiteral("hint")))
+            entry.insert(QStringLiteral("hint"), QString());
+        mods.append(entry);
+    }
+
+    QJsonArray options;
+    for (int row = 0; row < m_clientOptions->topLevelItemCount(); ++row) {
+        QTreeWidgetItem* item = m_clientOptions->topLevelItem(row);
+        const QString key = item->text(0).trimmed();
+        if (key.isEmpty())
+            continue;
+        options.append(QJsonObject{ { QStringLiteral("key"), key },
+                                    { QStringLiteral("value"), item->text(1).trimmed() },
+                                    { QStringLiteral("force"), item->checkState(2) == Qt::Checked } });
+    }
+
+    const int revision = previous.value(QStringLiteral("revision")).toInt(0) + 1;
+
+    QJsonObject root;
+    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("revision"), revision);
+    root.insert(QStringLiteral("mods"), mods);
+    root.insert(QStringLiteral("packs"), QJsonObject{ { QStringLiteral("default"), m_packsDefault && m_packsDefault->isChecked() } });
+    root.insert(QStringLiteral("shaders"),
+                QJsonObject{ { QStringLiteral("default"), m_shadersDefault && m_shadersDefault->isChecked() } });
+    root.insert(QStringLiteral("options"), options);
+
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        if (m_clientStatus)
+            m_clientStatus->setText(tr("Не удалось записать %1").arg(QDir::toNativeSeparators(path)));
+        return;
+    }
+    file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    if (!file.commit()) {
+        if (m_clientStatus)
+            m_clientStatus->setText(tr("Не удалось сохранить berry-clients.json"));
+        return;
+    }
+
+    if (m_clientStatus)
+        m_clientStatus->setText(tr("Сохранено: модов %1, строк %2, ревизия %3. Опубликуй сборку — изменения уйдут игрокам.")
+                                     .arg(mods.size())
+                                     .arg(options.size())
+                                     .arg(revision));
 }
 
 QWidget* BerryPublishPage::buildPreviewPage()

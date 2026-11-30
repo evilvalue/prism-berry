@@ -100,7 +100,19 @@ class BerryPublishPage : public QWidget, public BasePage {
     // --- what leaves the instance -------------------------------------
     void buildUi();
     QWidget* buildFilesPage();
+    QWidget* buildClientsPage();
     QWidget* buildPreviewPage();
+
+    // --- optional client mods and managed options ----------------------
+    /// Reads berry-clients.json from the pack into the editor tables.
+    void loadClients();
+    /// Writes the tables back to berry-clients.json with a new revision, which
+    /// is what makes the forced options reach players on their next update.
+    void saveClients();
+    void addClientMod();
+    void removeClientMod();
+    void addClientOption();
+    void removeClientOption();
     void scan();
     void scanMods();
     void scanResources();
@@ -186,6 +198,12 @@ class BerryPublishPage : public QWidget, public BasePage {
     QLabel* m_previewSummary = nullptr;
     QLabel* m_previewHint = nullptr;
     QLabel* m_status = nullptr;
+    QLabel* m_clientStatus = nullptr;
+    QTreeWidget* m_clientMods = nullptr;
+    QTreeWidget* m_clientOptions = nullptr;
+    QComboBox* m_clientModPick = nullptr;
+    QCheckBox* m_packsDefault = nullptr;
+    QCheckBox* m_shadersDefault = nullptr;
     QPlainTextEdit* m_log = nullptr;
     QCheckBox* m_confirm = nullptr;
     QPushButton* m_publish = nullptr;

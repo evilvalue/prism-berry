@@ -36,7 +36,12 @@ class Tweaks {
         bool downloadable() const { return !url.isEmpty() && !filename.isEmpty(); }
     };
 
+    /// Optional client mods, read from berry-clients.json in the game folder
+    /// (published with the pack). The built-in list is only the fallback for
+    /// installations that never received that file.
     static const QVector<Mod>& mods();
+    /// Path of the published definition file, empty when the game folder is unknown.
+    static QString definitionsPath();
     static bool modEnabled(const Mod& mod);
     static void setModEnabled(const Mod& mod, bool enabled);
 
@@ -47,6 +52,11 @@ class Tweaks {
 
     /// Moves jars, rewrites options.txt / iris.properties and fixes Distant Horizons.
     static void applyAll();
+
+    /// Applies the author's forced options.txt lines once per published
+    /// revision, so a player's own settings stay theirs until the pack
+    /// deliberately changes that key again.
+    static void applyManagedOptions();
 
     /// Downloads a mod that is not part of the server pack (Distant Horizons).
     static void installOptionalMod(const Mod& mod, std::function<void(bool ok, const QString& error)> done);
