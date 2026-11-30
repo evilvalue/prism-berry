@@ -178,6 +178,7 @@ void PackSync::start()
     m_inFlight = 0;
     m_pendingMetafiles = 0;
     m_pendingRetries = 0;
+    m_indexUnreachable = false;
     m_running = true;
 
     loadState();
@@ -221,12 +222,20 @@ void PackSync::fetchIndex()
 
         if (reply->error() != QNetworkReply::NoError) {
             m_running = false;
+            m_indexUnreachable = true;
             emit finished(false, QStringLiteral("Не удалось скачать манифест: %1").arg(reply->errorString()));
             return;
         }
 
         parseIndex(reply->readAll());
     });
+}
+
+bool PackSync::hasInstalledState() const
+{
+    if (m_root.isEmpty())
+        return false;
+    return QFileInfo::exists(QDir(m_root).filePath(QStringLiteral(".berry-sync.json")));
 }
 
 void PackSync::parseIndex(const QByteArray& data)

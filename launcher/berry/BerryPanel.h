@@ -168,6 +168,10 @@ class Panel : public QWidget {
     QWidget* m_modsCard = nullptr;
     QString m_modsSignature;
     void rebuildModSwitches();
+    /// Fetch optional mods that are switched on (by the author's default or by
+    /// the player) but have no jar on disk yet.
+    void installMissingOptionalMods();
+    bool m_optionalInstallRunning = false;
 
     Skin3D* m_skinPreview = nullptr;
     Skin3D* m_skinPagePreview = nullptr;

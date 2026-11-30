@@ -61,6 +61,11 @@ class Tweaks {
     /// Downloads a mod that is not part of the server pack (Distant Horizons).
     static void installOptionalMod(const Mod& mod, std::function<void(bool ok, const QString& error)> done);
 
+    /// Whether the mod's jar is already on disk (in mods/ or berry-off/).
+    /// An optional downloadable mod that is on by default is fetched on the
+    /// first launch instead of waiting for the player to toggle it.
+    static bool modPresent(const Mod& mod);
+
     static int modCount();
     static int offCount();
 

@@ -741,6 +741,19 @@ void Tweaks::installOptionalMod(const Mod& mod, std::function<void(bool, const Q
     }
 }
 
+bool Tweaks::modPresent(const Mod& mod)
+{
+    if (mod.prefixes.isEmpty())
+        return false;
+    for (const QString& dir : { modsDir(), offDir() }) {
+        for (const QString& name : jarsIn(dir)) {
+            if (matchesPrefix(name, mod.prefixes))
+                return true;
+        }
+    }
+    return false;
+}
+
 int Tweaks::modCount()
 {
     return jarsIn(modsDir()).size();

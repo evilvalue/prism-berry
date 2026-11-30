@@ -2815,6 +2815,19 @@ void Panel::startSync()
             m_progress->hide();
             m_retry->setVisible(!ok);
             if (!ok) {
+                // The site is unreachable but the pack is already installed:
+                // a temporary outage must not lock the player out of the game.
+                if (m_sync && m_sync->indexUnreachable() && m_sync->hasInstalledState()) {
+                    m_syncFinished = true;
+                    m_status->setStyleSheet(QStringLiteral("color:%1;").arg(theme::Warn.name()));
+                    m_status->setText(tr("Сайт сборки недоступен — запускаю установленную версию."));
+                    Tweaks::applyAll();
+                    rebuildModSwitches();
+                    installMissingOptionalMods();
+                    refreshLaunch();
+                    refreshDiagnostics();
+                    return;
+                }
                 // Never let the player start the game on a half-updated pack.
                 m_syncFinished = false;
                 m_status->setText(tr("Не удалось обновить: %1").arg(error));
@@ -2840,6 +2853,7 @@ void Panel::startSync()
                 m_syncFinished = true;
                 m_status->setStyleSheet(QString());
                 m_status->setText(tr("Сборка готова"));
+                installMissingOptionalMods();
                 refreshLaunch();
                 refreshDiagnostics();
                 refreshSkins();
@@ -2891,6 +2905,46 @@ void Panel::onJavaEdited()
     }
     settings->set(QStringLiteral("JavaPath"), path);
     settings->set(QStringLiteral("OverrideJavaLocation"), true);
+}
+
+void Panel::installMissingOptionalMods()
+{
+    if (!m_instance || m_instance->isRunning() || m_optionalInstallRunning)
+        return;
+
+    Tweaks::Mod missing;
+    bool found = false;
+    for (const Tweaks::Mod& mod : Tweaks::mods()) {
+        if (!mod.downloadable() || !Tweaks::modEnabled(mod) || Tweaks::modPresent(mod))
+            continue;
+        missing = mod;
+        found = true;
+        break;
+    }
+    if (!found)
+        return;
+
+    m_optionalInstallRunning = true;
+    if (m_settingsStatus)
+        m_settingsStatus->setText(tr("Скачиваю %1…").arg(missing.label));
+
+    Tweaks::installOptionalMod(missing, [this, missing](bool ok, const QString& error) {
+        m_optionalInstallRunning = false;
+        if (!ok) {
+            // The author's default could not be fetched: remember it as off so
+            // the launcher does not retry the same download on every launch.
+            Tweaks::setModEnabled(missing, false);
+            if (m_settingsStatus)
+                m_settingsStatus->setText(tr("%1: %2").arg(missing.label, error));
+        } else {
+            Tweaks::applyAll();
+            rebuildModSwitches();
+            if (m_settingsStatus)
+                m_settingsStatus->setText(tr("%1 включён").arg(missing.label));
+            m_status->setText(tr("%1 установлен").arg(missing.label));
+        }
+        QTimer::singleShot(0, this, &Panel::installMissingOptionalMods);
+    });
 }
 
 void Panel::rebuildModSwitches()

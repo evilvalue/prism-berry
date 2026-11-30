@@ -44,6 +44,13 @@ class PackSync : public QObject {
 
     /// Runs one update pass. Emits progress() and then finished() exactly once.
     void start();
+
+    /// The pack site could not be reached at all (no manifest). The player can
+    /// still start the build that is already installed instead of being locked
+    /// out of the game by a temporary network problem.
+    bool indexUnreachable() const { return m_indexUnreachable; }
+    /// A previous sync left its state file, so the pack is installed.
+    bool hasInstalledState() const;
     void abort();
     bool isRunning() const { return m_running; }
 
@@ -162,6 +169,7 @@ class PackSync : public QObject {
     int m_pendingMetafiles = 0;
     int m_pendingRetries = 0;
     bool m_running = false;
+    bool m_indexUnreachable = false;
 };
 
 }  // namespace berry
