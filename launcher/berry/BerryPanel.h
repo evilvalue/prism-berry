@@ -13,6 +13,8 @@
 #include <QVector>
 #include <QWidget>
 
+class QGridLayout;
+
 #include "berry/BerryServers.h"
 
 class QButtonGroup;
@@ -160,6 +162,12 @@ class Panel : public QWidget {
     QCheckBox* m_packs = nullptr;
     QCheckBox* m_shaders = nullptr;
     QVector<QCheckBox*> m_modChecks;
+    /// The mods card and its grid, so the switch list can be rebuilt when the
+    /// pack ships a different berry-clients.json without restarting the app.
+    QGridLayout* m_modGrid = nullptr;
+    QWidget* m_modsCard = nullptr;
+    QString m_modsSignature;
+    void rebuildModSwitches();
 
     Skin3D* m_skinPreview = nullptr;
     Skin3D* m_skinPagePreview = nullptr;

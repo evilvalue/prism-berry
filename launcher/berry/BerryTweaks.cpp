@@ -500,8 +500,11 @@ void Tweaks::applyManagedOptions()
     int changed = 0;
     for (const auto& value : options) {
         const QJsonObject option = value.toObject();
-        if (!option.value(QStringLiteral("force")).toBool())
-            continue;
+        // "force" is the author's push: it overwrites the line once per
+        // revision. Without it the value is only a default for a key the
+        // player does not have yet, so a shipped option never undoes a choice
+        // the player made in game.
+        const bool force = option.value(QStringLiteral("force")).toBool();
         const QString key = option.value(QStringLiteral("key")).toString().trimmed();
         if (key.isEmpty())
             continue;
@@ -516,6 +519,8 @@ void Tweaks::applyManagedOptions()
             }
         }
         if (index >= 0) {
+            if (!force)
+                continue;
             if (lines.at(index) != line) {
                 lines[index] = line;
                 ++changed;
@@ -640,9 +645,13 @@ void Tweaks::applyAll()
     for (const Mod& mod : mods())
         setEnabled(mod.prefixes, modEnabled(mod));
 
-    setEnabled({ QStringLiteral("entity_model_features"), QStringLiteral("entity_texture_features") }, packsEnabled());
+    // Required client-side mods: always back in mods/, never toggled by the
+    // resource-pack switch (an earlier build moved the entity model/texture
+    // mods to berry-off with the packs, which left them disabled forever).
     for (const QString& locked : { QStringLiteral("journeymap"), QStringLiteral("immersive_paintings"),
-                                   QStringLiteral("emotecraft"), QStringLiteral("notenoughanimations") })
+                                   QStringLiteral("emotecraft"), QStringLiteral("notenoughanimations"),
+                                   QStringLiteral("entity_model_features"),
+                                   QStringLiteral("entity_texture_features") })
         setEnabled({ locked }, true);
 
     // Resource packs and shaders are written only when the launcher toggle

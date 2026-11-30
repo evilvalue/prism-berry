@@ -1409,8 +1409,7 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
     if (accountNick.isEmpty())
         accountNick = QStringLiteral("Player");
     TelegramAuth::useOfflineAccount(accountNick);
-    for (int i = 0; i < Tweaks::mods().size(); ++i)
-        m_modChecks.at(i)->setChecked(Tweaks::modEnabled(Tweaks::mods().at(i)));
+    rebuildModSwitches();
     m_packs->setChecked(Tweaks::packsEnabled());
     m_shaders->setChecked(Tweaks::shadersEnabled());
     m_loading = false;
@@ -2202,51 +2201,18 @@ QWidget* Panel::buildSettings()
     graphicsLayout->addWidget(m_shaders);
     left->addWidget(graphics);
 
-    auto* mods = new Card(Card::Flat, content);
-    auto* modsLayout = new QVBoxLayout(mods);
+    m_modsCard = new Card(Card::Flat, content);
+    auto* modsLayout = new QVBoxLayout(m_modsCard);
     modsLayout->setContentsMargins(20, 18, 20, 18);
     modsLayout->setSpacing(10);
-    modsLayout->addWidget(sectionTitle(tr("Моды"), mods));
+    modsLayout->addWidget(sectionTitle(tr("Моды"), m_modsCard));
 
-    auto* modGrid = new QGridLayout;
-    modGrid->setHorizontalSpacing(20);
-    modGrid->setVerticalSpacing(4);
-    int modIndex = 0;
-    for (const Tweaks::Mod& mod : Tweaks::mods()) {
-        auto* check = new Switch(mod.label, mods);
-        check->setToolTip(mod.hint);
-        m_modChecks.append(check);
-        connect(check, &QCheckBox::toggled, this, [this, mod](bool on) {
-            if (m_loading)
-                return;
-            Tweaks::setModEnabled(mod, on);
-            if (on && mod.downloadable()) {
-                m_settingsStatus->setText(tr("Скачиваю %1…").arg(mod.label));
-                Tweaks::installOptionalMod(mod, [this, mod](bool ok, const QString& error) {
-                    if (!ok) {
-                        Tweaks::setModEnabled(mod, false);
-                        for (int i = 0; i < Tweaks::mods().size(); ++i) {
-                            if (Tweaks::mods().at(i).key != mod.key)
-                                continue;
-                            m_loading = true;
-                            m_modChecks.at(i)->setChecked(false);
-                            m_loading = false;
-                        }
-                        m_settingsStatus->setText(tr("%1: %2").arg(mod.label, error));
-                    } else {
-                        m_settingsStatus->setText(tr("%1 включён").arg(mod.label));
-                    }
-                    applyTweaks(mod.label);
-                });
-                return;
-            }
-            applyTweaks(mod.label);
-        });
-        modGrid->addWidget(check, modIndex / 2, modIndex % 2);
-        ++modIndex;
-    }
-    modsLayout->addLayout(modGrid);
-    left->addWidget(mods);
+    m_modGrid = new QGridLayout;
+    m_modGrid->setHorizontalSpacing(20);
+    m_modGrid->setVerticalSpacing(4);
+    modsLayout->addLayout(m_modGrid);
+    left->addWidget(m_modsCard);
+    rebuildModSwitches();
     left->addStretch(1);
     columns->addLayout(left, 1);
 
@@ -2864,6 +2830,13 @@ void Panel::startSync()
             m_status->setText(tr("Применяю настройки…"));
             QTimer::singleShot(0, this, [this] {
                 Tweaks::applyAll();
+                // The sync may have brought a new berry-clients.json: pick up
+                // added and removed optional mods without a restart.
+                rebuildModSwitches();
+                if (m_packs)
+                    m_packs->setChecked(Tweaks::packsEnabled());
+                if (m_shaders)
+                    m_shaders->setChecked(Tweaks::shadersEnabled());
                 m_syncFinished = true;
                 m_status->setStyleSheet(QString());
                 m_status->setText(tr("Сборка готова"));
@@ -2918,6 +2891,73 @@ void Panel::onJavaEdited()
     }
     settings->set(QStringLiteral("JavaPath"), path);
     settings->set(QStringLiteral("OverrideJavaLocation"), true);
+}
+
+void Panel::rebuildModSwitches()
+{
+    if (!m_modGrid || !m_modsCard)
+        return;
+
+    // The list lives in the pack: it changes when the author adds or removes an
+    // optional mod. Rebuild only when the list itself changed, otherwise just
+    // refresh the ticks (and never index past the switches we actually made).
+    const QVector<Tweaks::Mod> mods = Tweaks::mods();
+    QString signature;
+    for (const Tweaks::Mod& mod : mods)
+        signature += mod.key + QLatin1Char('|') + mod.label + QLatin1Char('|') + mod.hint +
+                     (mod.downloadable() ? QLatin1Char('1') : QLatin1Char('0')) + QLatin1Char('\n');
+
+    if (signature == m_modsSignature && m_modChecks.size() == mods.size()) {
+        m_loading = true;
+        for (int i = 0; i < mods.size(); ++i)
+            m_modChecks.at(i)->setChecked(Tweaks::modEnabled(mods.at(i)));
+        m_loading = false;
+        return;
+    }
+
+    m_modsSignature = signature;
+    while (QLayoutItem* item = m_modGrid->takeAt(0)) {
+        if (QWidget* widget = item->widget())
+            widget->deleteLater();
+        delete item;
+    }
+    m_modChecks.clear();
+
+    int index = 0;
+    for (const Tweaks::Mod& mod : mods) {
+        auto* check = new Switch(mod.label, m_modsCard);
+        check->setToolTip(mod.hint);
+        check->setChecked(Tweaks::modEnabled(mod));
+        m_modChecks.append(check);
+        connect(check, &QCheckBox::toggled, this, [this, mod](bool on) {
+            if (m_loading)
+                return;
+            Tweaks::setModEnabled(mod, on);
+            if (on && mod.downloadable()) {
+                m_settingsStatus->setText(tr("Скачиваю %1…").arg(mod.label));
+                Tweaks::installOptionalMod(mod, [this, mod](bool ok, const QString& error) {
+                    if (!ok) {
+                        Tweaks::setModEnabled(mod, false);
+                        const QVector<Tweaks::Mod> list = Tweaks::mods();
+                        m_loading = true;
+                        for (int i = 0; i < qMin(list.size(), m_modChecks.size()); ++i) {
+                            if (list.at(i).key == mod.key)
+                                m_modChecks.at(i)->setChecked(false);
+                        }
+                        m_loading = false;
+                        m_settingsStatus->setText(tr("%1: %2").arg(mod.label, error));
+                    } else {
+                        m_settingsStatus->setText(tr("%1 включён").arg(mod.label));
+                    }
+                    applyTweaks(mod.label);
+                });
+                return;
+            }
+            applyTweaks(mod.label);
+        });
+        m_modGrid->addWidget(check, index / 2, index % 2);
+        ++index;
+    }
 }
 
 void Panel::applyTweaks(const QString& note)

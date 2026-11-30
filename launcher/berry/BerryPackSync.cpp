@@ -10,6 +10,7 @@
 #include "berry/BerryPackSync.h"
 
 #include <QCryptographicHash>
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -118,6 +119,28 @@ bool isPlayerDataPath(const QString& path)
 /// The only configs the pack is allowed to overwrite on update: those of the
 /// mods we ship ourselves (berryauth and friends). Everything else under
 /// config/ belongs to the player once the pack has installed it the first time.
+/// A mod the pack marks as server-only must not stay in the client's mods/:
+/// NeoForge then loads a dedicated-server mod and refuses to start. Move our
+/// copy into berry-off/ instead of deleting it, so it can be restored if the
+/// author changes the side back.
+void retireServerOnlyMods(const QString& root, const QString& diskPath)
+{
+    if (diskPath.isEmpty() || !diskPath.startsWith(QLatin1String("mods/")) ||
+        diskPath.count(QLatin1Char('/')) != 1)
+        return;
+    const QString source = QDir(root).filePath(diskPath);
+    if (!QFileInfo::exists(source))
+        return;
+
+    const QString target = QDir(root).filePath(QStringLiteral("berry-off/server-only/") +
+                                               QFileInfo(diskPath).fileName());
+    QDir().mkpath(QFileInfo(target).absolutePath());
+    if (QFileInfo::exists(target))
+        QFile::remove(target);
+    if (!QFile::rename(source, target))
+        qWarning().noquote() << QStringLiteral("BerryTrip sync: не удалось убрать серверный мод %1").arg(diskPath);
+}
+
 bool isBerryOwnedConfig(const QString& path)
 {
     const QString lower = path.toLower();
@@ -419,7 +442,9 @@ PackSync::Plan PackSync::buildPlan(const QString& root, const QHash<QString, Ent
             if (readMetafile(localPath, it.key(), &payload, &error)) {
                 if (payload.serverOnly) {
                     // Dedicated-server mod (packwiz "side = server"): keep the
-                    // metafile, never download its jar into a client instance.
+                    // metafile, never download its jar into a client instance,
+                    // and move one an older sync installed out of the way.
+                    retireServerOnlyMods(root, payload.diskPath);
                     plan.satisfied.append(it.key());
                     continue;
                 }
@@ -656,6 +681,7 @@ void PackSync::onMetafileInstalled(const Job& job, const QString& localPath)
             return result;
         }
         if (payload.serverOnly) {
+            retireServerOnlyMods(root, payload.diskPath);
             result.ok = true;
             result.payloadReady = true;
             return result;
@@ -799,6 +825,11 @@ bool PackSync::readMetafile(const QString& localPath, const QString& metafilePat
     if (side && *side == "server") {
         payload->serverOnly = true;
         payload->kind = Job::Kind::Blob;
+        // Where the jar would live, so an older install can be retired above.
+        const QString dir = QFileInfo(metafilePath).path();
+        const QString fileName = QString::fromStdString(*filename);
+        payload->diskPath =
+            (dir.isEmpty() || dir == QLatin1String(".")) ? fileName : dir + QLatin1Char('/') + fileName;
         return true;
     }
 

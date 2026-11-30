@@ -29,8 +29,11 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSettings>
+#include <QTimer>
 #include <QUrl>
 #include <QUrlQuery>
+
+#include <memory>
 
 #include "Application.h"
 #include "berry/BerryConfig.h"
@@ -185,6 +188,163 @@ QSslCertificate pinnedCertificate()
 
 /// A TLS failure reads like a network error otherwise, and the two most common
 /// causes here are a wrong system clock and a launcher copied out of the zip.
+/// The pinned certificate as DER, decoded from the PEM body without asking Qt
+/// to build a QSslCertificate. On some machines the certificate parser is the
+/// one thing that fails while TLS itself works, and the login must not depend
+/// on it.
+QByteArray pinnedDerBytes()
+{
+    static const QByteArray cached = [] {
+        const QByteArray pem = Config::pinnedCertificate();
+        const QByteArray beginMarker = QByteArrayLiteral("-----BEGIN CERTIFICATE-----");
+        const QByteArray endMarker = QByteArrayLiteral("-----END CERTIFICATE-----");
+        const int begin = pem.indexOf(beginMarker);
+        const int end = pem.indexOf(endMarker);
+        if (begin < 0 || end <= begin)
+            return QByteArray();
+        QByteArray body = pem.mid(begin + beginMarker.size(), end - begin - beginMarker.size());
+        body.replace("\r", "").replace("\n", "").replace("\t", "").replace(" ", "");
+        return QByteArray::fromBase64(body);
+    }();
+    return cached;
+}
+
+QByteArray dechunk(const QByteArray& data)
+{
+    QByteArray out;
+    int pos = 0;
+    while (pos < data.size()) {
+        const int lineEnd = data.indexOf("\r\n", pos);
+        if (lineEnd < 0)
+            break;
+        bool ok = false;
+        const int size = data.mid(pos, lineEnd - pos).toInt(&ok, 16);
+        if (!ok || size <= 0)
+            break;
+        pos = lineEnd + 2;
+        out += data.mid(pos, size);
+        pos += size + 2;
+    }
+    return out;
+}
+
+bool parseHttpResponse(const QByteArray& raw, int* status, QByteArray* body)
+{
+    const int headerEnd = raw.indexOf("\r\n\r\n");
+    if (headerEnd < 0)
+        return false;
+
+    const QList<QByteArray> lines = raw.left(headerEnd).split('\n');
+    const QList<QByteArray> statusParts = lines.value(0).trimmed().split(' ');
+    bool ok = false;
+    const int code = statusParts.value(1).toInt(&ok);
+    if (!ok || code <= 0)
+        return false;
+
+    QByteArray data = raw.mid(headerEnd + 4);
+    qint64 length = -1;
+    bool chunked = false;
+    for (int i = 1; i < lines.size(); ++i) {
+        const QByteArray line = lines.at(i).trimmed();
+        const QByteArray lower = line.toLower();
+        if (lower.startsWith("content-length:"))
+            length = line.mid(15).trimmed().toLongLong();
+        else if (lower.startsWith("transfer-encoding:") && lower.contains("chunked"))
+            chunked = true;
+    }
+    if (chunked)
+        data = dechunk(data);
+    else if (length >= 0 && data.size() > length)
+        data.truncate(static_cast<int>(length));
+
+    *status = code;
+    *body = data;
+    return true;
+}
+
+/// A minimal HTTPS POST that pins the server by its exact DER bytes. This is
+/// the fallback for machines where QSslCertificate cannot parse the built-in
+/// certificate: the certificate still comes from the handshake, and the body
+/// (which may carry the one-time secret) is written only after the peer's DER
+/// matched, so a proxy cannot read it.
+void rawPinnedPost(const QString& path, const QByteArray& payload,
+                   const std::function<void(int, const QByteArray&, const QString&)>& done)
+{
+    const QByteArray expected = pinnedDerBytes();
+    if (expected.isEmpty()) {
+        done(0, QByteArray(), TelegramAuth::tr("встроенный сертификат сервера входа повреждён: %1 байт")
+                                         .arg(expected.size()));
+        return;
+    }
+
+    const QUrl url(Config::authApiTls());
+    auto* socket = new QSslSocket;
+    auto* timer = new QTimer(socket);
+    timer->setSingleShot(true);
+    timer->setInterval(12000);
+
+    auto finished = std::make_shared<bool>(false);
+    auto finish = [socket, timer, finished, done](int code, const QByteArray& data, const QString& error) {
+        if (*finished)
+            return;
+        *finished = true;
+        timer->stop();
+        socket->disconnect();
+        socket->abort();
+        socket->deleteLater();
+        done(code, data, error);
+    };
+
+    auto incoming = std::make_shared<QByteArray>();
+    QObject::connect(timer, &QTimer::timeout, socket,
+                     [finish] { finish(0, QByteArray(), TelegramAuth::tr("сервер входа не ответил")); });
+    QObject::connect(socket, &QSslSocket::errorOccurred, socket,
+                     [socket, finish](QAbstractSocket::SocketError) {
+                         finish(0, QByteArray(), socket->errorString());
+                     });
+    QObject::connect(socket, &QSslSocket::encrypted, socket, [socket, url, path, payload, expected, finish] {
+        const QByteArray peer = socket->peerCertificate().toDer();
+        if (peer.isEmpty()) {
+            qWarning() << "berryauth: the system returned an empty peer certificate";
+            finish(0, QByteArray(),
+                   TelegramAuth::tr("система не отдала сертификат сервера входа (пустой ответ TLS). "
+                                    "Проверь дату и время, антивирус с проверкой HTTPS и переустанови "
+                                    "лаунчер из установщика."));
+            return;
+        }
+        if (peer != expected) {
+            qWarning() << "berryauth: peer certificate mismatch" << peer.size() << expected.size();
+            finish(0, QByteArray(), TelegramAuth::tr("сертификат сервера не совпал с встроенным"));
+            return;
+        }
+
+        QByteArray request;
+        request += "POST " + path.toUtf8() + " HTTP/1.1\r\n";
+        request += "Host: " + url.host().toUtf8() + ":" + QByteArray::number(url.port(443)) + "\r\n";
+        request += "Content-Type: application/json; charset=utf-8\r\n";
+        request += "Content-Length: " + QByteArray::number(static_cast<int>(payload.size())) + "\r\n";
+        request += "Connection: close\r\n\r\n";
+        request += payload;
+        socket->write(request);
+        socket->flush();
+    });
+    QObject::connect(socket, &QSslSocket::readyRead, socket,
+                     [socket, incoming] { *incoming += socket->readAll(); });
+    QObject::connect(socket, &QSslSocket::disconnected, socket, [incoming, finish] {
+        int status = 0;
+        QByteArray body;
+        if (!parseHttpResponse(*incoming, &status, &body)) {
+            finish(0, QByteArray(), TelegramAuth::tr("сервер входа закрыл соединение без ответа"));
+            return;
+        }
+        finish(status, body, QString());
+    });
+
+    socket->setPeerVerifyMode(QSslSocket::VerifyNone);
+    socket->connectToHostEncrypted(url.host(), static_cast<quint16>(url.port(443)));
+    timer->start();
+}
+
 QString tlsHintFor(const QString& netError)
 {
     const bool tls = netError.contains(QLatin1String("SSL"), Qt::CaseInsensitive)
@@ -209,14 +369,18 @@ void TelegramAuth::postAuth(const QString& path, const QJsonObject& body,
     // handshake fails, the login fails loudly instead.
     const QSslCertificate pinned = pinnedCertificate();
     if (pinned.isNull()) {
-        const QString detail = QSslSocket::supportsSsl()
-                                   ? tr("Qt не смог разобрать встроенный сертификат")
-                                   : tr("рядом с лаунчером нет папки tls с модулем Qt (qschannelbackend.dll)");
-        qWarning() << "berryauth: pinned certificate unavailable:" << detail
-                   << "backend:" << QSslSocket::activeBackend() << "supportsSsl:" << QSslSocket::supportsSsl();
-        done(0, QByteArray(), tr("Нет сертификата сервера входа: %1.").arg(detail)
-                                  + QLatin1Char(' ')
-                                  + tr("Переустанови лаунчер BerryTrip и запускай его из установленной папки."));
+        // The certificate parser is the broken part, not TLS: connect with a
+        // handshake-only verification and compare the DER bytes directly.
+        qWarning() << "berryauth: certificate parser unavailable, using raw pin."
+                   << "backend:" << QSslSocket::activeBackend() << "supportsSsl:" << QSslSocket::supportsSsl()
+                   << "der:" << pinnedDerBytes().size();
+        if (!QSslSocket::supportsSsl()) {
+            done(0, QByteArray(),
+                 tr("Нет сертификата сервера входа: рядом с лаунчером нет папки tls с модулем Qt. "
+                    "Переустанови лаунчер BerryTrip и запускай его из установленной папки."));
+            return;
+        }
+        rawPinnedPost(path, QJsonDocument(body).toJson(QJsonDocument::Compact), done);
         return;
     }
 
