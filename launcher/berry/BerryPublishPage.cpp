@@ -1553,7 +1553,8 @@ void BerryPublishPage::openBackups()
 
     QDialog dialog(this);
     dialog.setWindowTitle(tr("Бекапы инстанса"));
-    dialog.resize(620, 380);
+    dialog.setMinimumSize(640, 360);
+    dialog.resize(780, 440);
     auto* layout = new QVBoxLayout(&dialog);
     layout->setContentsMargins(12, 12, 12, 12);
     layout->setSpacing(8);
@@ -1566,8 +1567,8 @@ void BerryPublishPage::openBackups()
     layout->addWidget(hint);
 
     auto* list = new QTreeWidget(&dialog);
-    list->setColumnCount(3);
-    list->setHeaderLabels({ tr("Когда"), tr("Файлов"), tr("Объём") });
+    list->setColumnCount(4);
+    list->setHeaderLabels({ tr("Когда"), tr("Статус"), tr("Файлов"), tr("Объём") });
     list->setRootIsDecorated(false);
     list->setUniformRowHeights(true);
     list->setAlternatingRowColors(true);
@@ -1576,6 +1577,7 @@ void BerryPublishPage::openBackups()
     list->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     list->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     list->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    list->header()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
     layout->addWidget(list, 1);
 
     auto* empty = new QLabel(tr("Бекапов ещё нет: сделай снимок кнопкой «Снимок сейчас»."), &dialog);
@@ -1601,13 +1603,64 @@ void BerryPublishPage::openBackups()
     const QDir dir(root);
     auto fill = [&] {
         list->clear();
-        for (const BackupEntry& entry : readBackups(dir)) {
+        const QVector<BackupEntry> entries = readBackups(dir);
+        for (int index = 0; index < entries.size(); ++index) {
+            const BackupEntry& entry = entries.at(index);
+            const bool published = entry.meta.value(QStringLiteral("published")).toBool();
+            const QString restoredAt = entry.meta.value(QStringLiteral("restoredAt")).toString();
+            const bool newest = index == 0;
+
+            // What this snapshot means right now, newest first: the live state,
+            // the one players already run, or a plain local rollback point.
+            QString status;
+            QColor tone = theme::Muted;
+            if (published && newest) {
+                status = tr("Опубликован · текущий");
+                tone = theme::Ok;
+            } else if (published) {
+                status = tr("Опубликован");
+                tone = theme::Ok;
+            } else if (newest) {
+                status = tr("Текущее состояние");
+                tone = theme::Text;
+            } else if (!restoredAt.isEmpty()) {
+                status = tr("Восстановлен");
+                tone = theme::Warn;
+            } else {
+                status = tr("Просто снимок");
+            }
+
             auto* row = new QTreeWidgetItem(list);
             row->setText(0, entry.meta.value(QStringLiteral("time")).toString(entry.name));
-            row->setText(1, QString::number(entry.meta.value(QStringLiteral("files")).toInt()));
-            row->setText(2, humanSize(static_cast<qint64>(entry.meta.value(QStringLiteral("bytes")).toDouble())));
+            row->setText(1, status);
+            row->setText(2, QString::number(entry.meta.value(QStringLiteral("files")).toInt()));
+            row->setText(3, humanSize(static_cast<qint64>(entry.meta.value(QStringLiteral("bytes")).toDouble())));
+            row->setForeground(1, tone);
+            if (newest) {
+                QFont font = row->font(0);
+                font.setBold(true);
+                row->setFont(0, font);
+            }
+
+            QStringList tip{ QDir::toNativeSeparators(dir.filePath(entry.name)) };
+            if (published) {
+                QString when = entry.meta.value(QStringLiteral("publishedAt")).toString();
+                const QString version = entry.meta.value(QStringLiteral("packVersion")).toString();
+                const QString commit = entry.meta.value(QStringLiteral("packCommit")).toString();
+                QString line = tr("Опубликован %1").arg(when);
+                if (!version.isEmpty())
+                    line += tr(" · пак %1").arg(version);
+                if (!commit.isEmpty())
+                    line += QStringLiteral(" · ") + commit;
+                tip << line;
+            } else {
+                tip << tr("Игрокам не отправлялся: только точка отката.");
+            }
+            if (!restoredAt.isEmpty())
+                tip << tr("Из него восстанавливались %1").arg(restoredAt);
+            row->setToolTip(1, tip.join(QLatin1Char('\n')));
             row->setData(0, Qt::UserRole, entry.name);
-            row->setToolTip(0, QDir::toNativeSeparators(dir.filePath(entry.name)));
+            row->setToolTip(0, tip.first());
         }
         const bool has = list->topLevelItemCount() > 0;
         empty->setVisible(!has);

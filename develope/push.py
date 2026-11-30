@@ -33,6 +33,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -516,6 +517,10 @@ def create_backup(instance: Path, selection: Path | None, prune: bool = True) ->
         "files": files,
         "bytes": total,
         "selection": selection.name if selection else "",
+        # Filled in after a successful publish, so the editor can tell a plain
+        # snapshot from the state that is live for players right now.
+        "published": False,
+        "reason": "publish" if selection else "manual",
     }
     (target / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     if selection and selection.is_file():
@@ -530,6 +535,35 @@ def create_backup(instance: Path, selection: Path | None, prune: bool = True) ->
 
     print(f"Бекап инстанса: {target} ({files} файлов, {total / 1048576:.1f} МБ)", flush=True)
     return target
+
+
+def update_manifest(backup: Path | None, **values) -> None:
+    if backup is None:
+        return
+    manifest = backup / "manifest.json"
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return
+    data.update(values)
+    manifest.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def mark_published(backup: Path | None, pack_root: Path) -> None:
+    """Record that this snapshot is what players now run."""
+    if backup is None:
+        return
+    commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=str(pack_root),
+                            capture_output=True, text=True).stdout.strip()
+    version = ""
+    try:
+        text = (pack_root / "pack.toml").read_text(encoding="utf-8-sig")
+        found = re.search(r'(?m)^version\s*=\s*"([^"]+)"', text)
+        version = found.group(1) if found else ""
+    except OSError:
+        pass
+    update_manifest(backup, published=True, publishedAt=time.strftime("%Y-%m-%d %H:%M:%S"),
+                    packCommit=commit, packVersion=version)
 
 
 def restore_backup(name: str, instance: Path) -> int:
@@ -554,6 +588,7 @@ def restore_backup(name: str, instance: Path) -> int:
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(item, dest)
         restored += 1
+    update_manifest(BACKUP_ROOT / name, restoredAt=time.strftime("%Y-%m-%d %H:%M:%S"))
     print(f"Бекап {name}: восстановлено файлов {restored}.", flush=True)
     return 0
 
@@ -625,7 +660,7 @@ def main() -> int:
 
     # Snapshot before anything is copied or removed: this is the state the
     # author can roll back to after the pack has moved on.
-    create_backup(instance, args.selection)
+    backup = create_backup(instance, args.selection)
 
     # Players receive the publish folder, never the author's own instance.
     personal_root = instance / "minecraft"
@@ -649,6 +684,7 @@ def main() -> int:
     run([packwiz_exe(), "refresh"], pack_root)
     upload_mods(pack_root)
     publish_repo(pack_root)
+    mark_published(backup, pack_root)
     print("Готово: пак обновлён, сайт пересоберётся за ~1 минуту.", flush=True)
     return 0
 
