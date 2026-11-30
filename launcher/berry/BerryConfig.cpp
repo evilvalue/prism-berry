@@ -23,6 +23,14 @@ namespace {
 constexpr auto InstanceId = "BerryTrip";
 constexpr auto ServerHost = "135.181.126.167";
 constexpr quint16 ServerPort = 25737;
+// --- Where BerryTrip lives -------------------------------------------------
+// Hosting is only GitHub and our own VPS. Nothing here points at a hosted
+// service we do not run ourselves.
+//
+//   pack     GitHub Pages (repo evilvalue/berry, main branch)
+//   releases GitHub Releases (repo evilvalue/prism-berry, tag vX.Y.Z)
+//   server   135.181.126.167 — game 25737, berryauth TLS/HTTP 25712
+//   bot      @killberriesbot (Telegram)
 constexpr auto PackBaseUrl = "https://evilvalue.github.io/berry/";
 // The mod serves HTTPS itself on its own port. The certificate is self-signed,
 // so the launcher trusts exactly this one and nothing else.
@@ -48,7 +56,13 @@ G/HoBoXbjEjviJDHABHeL5pf1EafyUv1JAWw/62KWUL8pAfJYDORapVI1YRrDEVf
 rR7GdiO9Rc1JRuaBp2/Od2ROspsp2tQYZRAoG57aWw==
 -----END CERTIFICATE-----)CERT";
 // Used only if the mod was not updated yet: the relay, then bare HTTP.
-constexpr auto AuthApiUrl = "https://berrytrip-auth-relay-6lacmy-preview.freebuff.site";
+// SHA-256 of AuthApiPinnedPem. Kept as its own constant on purpose: when the
+// certificate text cannot be parsed on a player's machine, the login still
+// verifies the handshake against this digest.
+constexpr auto AuthApiPinnedSha256 =
+    "e2b3a65dd2c710d3473efce739584fe5a7c442f7ee22cc76f94cf8e24436bbe2";
+// Plain HTTP on the same port, used only when TLS cannot be established at all
+// (no TLS backend, or an older mod without the HTTPS listener).
 constexpr auto AuthApiDirectUrl = "http://135.181.126.167:25712";
 }  // namespace
 
@@ -84,11 +98,6 @@ QString Config::serverAddress()
     return QStringLiteral("%1:%2").arg(serverHost()).arg(serverPort());
 }
 
-QString Config::authApi()
-{
-    return QString::fromLatin1(AuthApiUrl);
-}
-
 QString Config::authApiDirect()
 {
     return QString::fromLatin1(AuthApiDirectUrl);
@@ -102,6 +111,11 @@ QString Config::authApiTls()
 QByteArray Config::pinnedCertificate()
 {
     return QByteArray::fromRawData(AuthApiPinnedPem, static_cast<int>(sizeof(AuthApiPinnedPem) - 1));
+}
+
+QByteArray Config::pinnedSha256()
+{
+    return QByteArray::fromRawData(AuthApiPinnedSha256, static_cast<int>(sizeof(AuthApiPinnedSha256) - 1));
 }
 
 namespace {

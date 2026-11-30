@@ -200,11 +200,20 @@ QByteArray pinnedDerBytes()
         const QByteArray endMarker = QByteArrayLiteral("-----END CERTIFICATE-----");
         const int begin = pem.indexOf(beginMarker);
         const int end = pem.indexOf(endMarker);
-        if (begin < 0 || end <= begin)
-            return QByteArray();
-        QByteArray body = pem.mid(begin + beginMarker.size(), end - begin - beginMarker.size());
-        body.replace("\r", "").replace("\n", "").replace("\t", "").replace(" ", "");
-        return QByteArray::fromBase64(body);
+        auto decode = [](QByteArray body) {
+            body.replace("\r", "").replace("\n", "").replace("\t", "").replace(" ", "");
+            const QByteArray der = QByteArray::fromBase64(body);
+            // A DER certificate always starts with a SEQUENCE tag.
+            return der.isEmpty() || static_cast<quint8>(der.at(0)) != 0x30 ? QByteArray() : der;
+        };
+
+        if (begin >= 0 && end > begin) {
+            QByteArray der = decode(pem.mid(begin + beginMarker.size(), end - begin - beginMarker.size()));
+            if (!der.isEmpty())
+                return der;
+        }
+        // Marker lines damaged but the base64 body survived.
+        return decode(pem);
     }();
     return cached;
 }
@@ -271,9 +280,17 @@ void rawPinnedPost(const QString& path, const QByteArray& payload,
                    const std::function<void(int, const QByteArray&, const QString&)>& done)
 {
     const QByteArray expected = pinnedDerBytes();
-    if (expected.isEmpty()) {
-        done(0, QByteArray(), TelegramAuth::tr("встроенный сертификат сервера входа повреждён: %1 байт")
-                                         .arg(expected.size()));
+    QByteArray expectedSha = Config::pinnedSha256().trimmed().toLower();
+    if (expectedSha.size() != 64)
+        expectedSha.clear();
+    if (expected.isEmpty() && expectedSha.isEmpty()) {
+        qWarning() << "berryauth: no pin at all" << "pem:" << Config::pinnedCertificate().size()
+                   << "der:" << expected.size() << "sha:" << expectedSha.size();
+        done(0, QByteArray(),
+             TelegramAuth::tr("встроенный сертификат сервера входа повреждён (PEM %1 Б, DER %2 Б). "
+                              "Переустанови лаунчер из установщика.")
+                 .arg(Config::pinnedCertificate().size())
+                 .arg(expected.size()));
         return;
     }
 
@@ -302,7 +319,8 @@ void rawPinnedPost(const QString& path, const QByteArray& payload,
                      [socket, finish](QAbstractSocket::SocketError) {
                          finish(0, QByteArray(), socket->errorString());
                      });
-    QObject::connect(socket, &QSslSocket::encrypted, socket, [socket, url, path, payload, expected, finish] {
+    QObject::connect(socket, &QSslSocket::encrypted, socket,
+                     [socket, url, path, payload, expected, expectedSha, finish] {
         const QByteArray peer = socket->peerCertificate().toDer();
         if (peer.isEmpty()) {
             qWarning() << "berryauth: the system returned an empty peer certificate";
@@ -312,8 +330,13 @@ void rawPinnedPost(const QString& path, const QByteArray& payload,
                                     "лаунчер из установщика."));
             return;
         }
-        if (peer != expected) {
-            qWarning() << "berryauth: peer certificate mismatch" << peer.size() << expected.size();
+        // Prefer the digest: it is a short constant, so a damaged certificate
+        // text on this machine no longer matters as long as the handshake
+        // produced the right certificate.
+        const QByteArray peerSha = QCryptographicHash::hash(peer, QCryptographicHash::Sha256).toHex();
+        const bool matches = !expectedSha.isEmpty() ? peerSha == expectedSha : peer == expected;
+        if (!matches) {
+            qWarning() << "berryauth: peer certificate mismatch" << peer.size() << peerSha << expectedSha;
             finish(0, QByteArray(), TelegramAuth::tr("сертификат сервера не совпал с встроенным"));
             return;
         }

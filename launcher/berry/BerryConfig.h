@@ -30,14 +30,16 @@ class Config {
     /// "host:port", the form Minecraft's --server/--quickPlayMultiplayer expects.
     static QString serverAddress();
 
-    /// berryauth server over HTTPS (relay in front of the mod's HTTP API).
-    static QString authApi();
-    /// The same API without TLS, used only when nothing else answers.
+    /// The same API without TLS, used only when TLS is unavailable.
     static QString authApiDirect();
     /// The mod's own HTTPS listener (self-signed, pinned by us).
     static QString authApiTls();
     /// PEM of the one certificate we accept from authApiTls().
     static QByteArray pinnedCertificate();
+    /// SHA-256 of that certificate (lower-case hex). A short constant that the
+    /// login can compare against the handshake even when the PEM/DER parser or
+    /// the embedded PEM text is unusable on the player's machine.
+    static QByteArray pinnedSha256();
 
     /// packwiz index (HTTPS manifest with a sha256 for every file).
     static QUrl packIndexUrl();
