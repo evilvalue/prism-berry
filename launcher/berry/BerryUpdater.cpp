@@ -21,9 +21,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QProcess>
-#include <QSettings>
 #include <QStandardPaths>
-#include <QTextStream>
 #include <QVersionNumber>
 
 #include "berry/BerryConfig.h"
@@ -157,8 +155,12 @@ void Updater::download()
         return;
     }
 
-    const QString folder = QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
-                               .filePath(QStringLiteral("BerryTrip"));
+    // Not TEMP: a downloaded installer that is launched from a temp folder is
+    // one of the patterns antivirus heuristics watch for.
+    QString base = qEnvironmentVariable("LOCALAPPDATA");
+    if (base.isEmpty())
+        base = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+    const QString folder = QDir(base).filePath(QStringLiteral("BerryTrip/updates"));
     if (!QDir().mkpath(folder)) {
         emit failed(tr("Не удалось создать папку для загрузки."));
         return;
@@ -276,77 +278,12 @@ bool Updater::install(QString* error)
         return false;
     }
 
-    const QString scriptPath = QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
-                                   .filePath(QStringLiteral("BerryTrip/berrytrip-update.cmd"));
-    QFile script(scriptPath);
-    if (!script.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-        if (error)
-            *error = tr("Не удалось создать помощник обновления: %1").arg(script.errorString());
-        return false;
-    }
-
-    // The installer cannot overwrite berrytrip.exe while the launcher still
-    // holds it. The helper waits for this exact process to exit, kills any
-    // leftover launcher window that keeps the exe locked, runs the silent
-    // installer (retrying once) and only then starts the freshly installed
-    // build.
-    QString installDir = QSettings(QStringLiteral("HKEY_CURRENT_USER\\Software\\BerryTrip"), QSettings::NativeFormat)
-                             .value(QStringLiteral("InstallDir"))
-                             .toString();
-    if (installDir.isEmpty()) {
-        // The old build wrote the shared PrismLauncher key; accept it too.
-        installDir = QSettings(QStringLiteral("HKEY_CURRENT_USER\\Software\\PrismLauncher"),
-                         QSettings::NativeFormat)
-                         .value(QStringLiteral("InstallDir"))
-                         .toString();
-    }
-    if (installDir.isEmpty() || !QFileInfo(installDir).isDir())
-        installDir = QCoreApplication::applicationDirPath();
-
-    const QString installer = QDir::toNativeSeparators(m_installerPath);
-    const QString tempFolder = QDir::toNativeSeparators(QFileInfo(m_installerPath).absolutePath());
-    const QString installedExe = QDir::toNativeSeparators(QDir(installDir).filePath(QStringLiteral("berrytrip.exe")));
-    const QString fallbackExe = QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
-
-    QTextStream out(&script);
-    out << "@echo off\r\n";
-    out << "setlocal\r\n";
-    out << "set \"BERRY_PID=" << QCoreApplication::applicationPid() << "\"\r\n";
-    out << "set \"BERRY_INSTALLER=" << installer << "\"\r\n";
-    out << "set \"BERRY_EXE=" << installedExe << "\"\r\n";
-    out << "set \"BERRY_OLD=" << fallbackExe << "\"\r\n";
-    out << "set \"BERRY_DIR=" << QDir::toNativeSeparators(installDir) << "\"\r\n";
-    out << "set \"BERRY_TEMP=" << tempFolder << "\"\r\n";
-    out << "for /l %%i in (1,1,60) do (\r\n";
-    out << "  tasklist /FI \"PID eq %BERRY_PID%\" /NH 2>" "nul | find \"%BERRY_PID%\" >" "nul || goto closed\r\n";
-    out << "  timeout /t 1 /nobreak >" "nul\r\n";
-    out << ")\r\n";
-    out << ":closed\r\n";
-    out << "taskkill /F /PID %BERRY_PID% >" "nul 2>&1\r\n";
-    out << "taskkill /F /IM berrytrip.exe >" "nul 2>&1\r\n";
-    out << "timeout /t 2 /nobreak >" "nul\r\n";
-    // /D= is how a silent NSIS install lands in the folder the user picked;
-    // without it the installer would fall back to its default location.
-    out << "\"%BERRY_INSTALLER%\" /S /D=%BERRY_DIR%\r\n";
-    out << "if errorlevel 1 (\r\n";
-    out << "  timeout /t 3 /nobreak >" "nul\r\n";
-    out << "  taskkill /F /IM berrytrip.exe >" "nul 2>&1\r\n";
-    out << "  \"%BERRY_INSTALLER%\" /S /D=%BERRY_DIR%\r\n";
-    out << ")\r\n";
-    out << "timeout /t 1 /nobreak >" "nul\r\n";
-    out << "if exist \"%BERRY_EXE%\" (\r\n";
-    out << "  start \"\" \"%BERRY_EXE%\"\r\n";
-    out << ") else (\r\n";
-    out << "  start \"\" \"%BERRY_OLD%\"\r\n";
-    out << ")\r\n";
-    // Do not leave every downloaded installer behind in %TEMP%.
-    out << "del \"%BERRY_INSTALLER%\" >" "nul 2>&1\r\n";
-    out << "rmdir \"%BERRY_TEMP%\" >" "nul 2>&1\r\n";
-    out << "del \"%~f0\"\r\n";
-    script.close();
-
-    if (!QProcess::startDetached(QStringLiteral("cmd.exe"),
-                                 { QStringLiteral("/c"), QDir::toNativeSeparators(scriptPath) })) {
+    // Start the normal, visible installer: no silent flags, no generated batch
+    // file, no killing of running processes. Antivirus products treat "download
+    // an exe, kill the running one and start it silently" as a dropper, and the
+    // player never sees what is happening. The wizard is the honest path, and
+    // the launcher quits right after so its files can be replaced.
+    if (!QProcess::startDetached(m_installerPath, {})) {
         if (error)
             *error = tr("Не удалось запустить установщик обновления.");
         return false;

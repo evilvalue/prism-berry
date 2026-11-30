@@ -1421,7 +1421,6 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
             // write them while it was running.
             if (!m_syncFinished)
                 startSync();
-            tryAutoInstall();
         }
     });
 
@@ -1474,9 +1473,8 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
             m_updateBanner->hide();
         if (m_aboutUpdate)
             m_aboutUpdate->hide();
-        m_updateReady = false;
-        m_autoInstallPending = false;
-        if (m_aboutStatus) {
+                    m_updateReady = false;
+            if (m_aboutStatus) {
             m_aboutStatus->setText(tr("Установлена последняя версия: %1").arg(version));
             m_aboutStatus->setStyleSheet(QStringLiteral("color:%1;").arg(theme::Ok.name()));
         }
@@ -1488,7 +1486,6 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
                 m_updatePageUrl = releasePage.toString();
                 m_updateCanAuto = !installerUrl.isEmpty();
                 m_updateReady = false;
-                m_autoInstallPending = m_updateCanAuto;
                 if (m_updateBanner) {
                     m_updateBanner->show();
                     m_updateText->setText(tr("Доступно обновление BerryTrip %1.").arg(version));
@@ -1502,14 +1499,11 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
                     m_aboutUpdate->show();
                 }
                 if (m_aboutStatus) {
-                    m_aboutStatus->setText(tr("Доступна версия %1 — скачиваю автоматически.").arg(version));
+                    m_aboutStatus->setText(tr("Доступна версия %1 — нажми «Скачать обновление».").arg(version));
                     m_aboutStatus->setStyleSheet(QStringLiteral("color:%1;").arg(theme::AccentHi.name()));
                 }
-                if (m_updateCanAuto)
-                    m_updater->download();
             });
     connect(m_updater, &Updater::checkFailed, this, [this](const QString& error) {
-        m_autoInstallPending = false;
         if (m_updateBanner)
             m_updateBanner->hide();
         if (m_aboutUpdate)
@@ -1545,11 +1539,9 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
     connect(m_updater, &Updater::readyToInstall, this, [this](const QString&) {
         m_updateReady = true;
         m_updateCanAuto = true;
-        m_autoInstallPending = true;
         if (m_updateBanner) {
             m_updateBanner->show();
-            m_updateText->setText(tr("Обновление %1 загружено и проверено. Установлю автоматически…")
-                                      .arg(m_updateVersion));
+            m_updateText->setText(tr("Обновление %1 загружено и проверено.").arg(m_updateVersion));
             m_updateButton->setText(tr("Установить"));
             m_updateButton->setEnabled(true);
             m_updateProgress->hide();
@@ -1560,11 +1552,9 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
             m_aboutUpdate->show();
         }
         if (m_aboutStatus)
-            m_aboutStatus->setText(tr("Обновление %1 скачано — установлю автоматически.").arg(m_updateVersion));
-        QTimer::singleShot(1500, this, &Panel::tryAutoInstall);
+            m_aboutStatus->setText(tr("Обновление %1 скачано и проверено.").arg(m_updateVersion));
     });
     connect(m_updater, &Updater::failed, this, [this](const QString& error) {
-        m_autoInstallPending = false;
         if (m_updateBanner) {
             m_updateBanner->show();
             m_updateText->setText(error);
@@ -2857,8 +2847,6 @@ void Panel::startSync()
                 refreshLaunch();
                 refreshDiagnostics();
                 refreshSkins();
-                if (m_autoInstallPending && m_updateReady)
-                    tryAutoInstall();
             });
         });
     }
@@ -3070,7 +3058,6 @@ void Panel::installUpdate()
                 m_aboutStatus->setText(message);
             return;
         }
-        m_autoInstallPending = false;
         // Stop writing pack files before the installer replaces the launcher.
         if (m_sync && m_sync->isRunning())
             m_sync->abort();
@@ -3092,24 +3079,6 @@ void Panel::installUpdate()
         return;
     }
     m_updater->download();
-}
-
-void Panel::tryAutoInstall()
-{
-    if (!m_autoInstallPending || !m_updateReady)
-        return;
-
-    if (m_instance && m_instance->isRunning()) {
-        const QString message = tr("Обновление установится после закрытия Minecraft.");
-        if (m_updateText)
-            m_updateText->setText(message);
-        if (m_aboutStatus)
-            m_aboutStatus->setText(message);
-        return;
-    }
-
-    m_autoInstallPending = false;
-    installUpdate();
 }
 
 void Panel::onPlay()
