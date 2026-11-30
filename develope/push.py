@@ -87,6 +87,25 @@ def hidden(rel: Path) -> bool:
     return any(part.startswith(".") for part in rel.parts)
 
 
+SECRET_SUFFIXES = (".p12", ".pfx", ".keystore", ".jks")
+SECRET_WORDS = ("token", "link", "secret", "password")
+
+
+def is_secret(rel: str | Path) -> bool:
+    """The author's credentials, never pack content.
+
+    The publish editor already hides these, but push.py is also the last gate
+    before files reach a public repository: a stale selection file or the
+    no-selection fallback must not upload the Telegram token or a keystore.
+    """
+    text = str(rel).replace("\\", "/").lower()
+    if text.endswith(SECRET_SUFFIXES):
+        return True
+    if "berryauth" not in text and "berrytrip" not in text:
+        return False
+    return any(word in text for word in SECRET_WORDS)
+
+
 def add_file(archive: zipfile.ZipFile, source: Path, arcname: str) -> None:
     if source.is_file():
         archive.write(source, arcname)
@@ -97,7 +116,7 @@ def add_tree(archive: zipfile.ZipFile, source: Path, arcname: str) -> None:
         return
     for item in sorted(source.rglob("*")):
         rel = item.relative_to(source)
-        if item.is_file() and not hidden(rel):
+        if item.is_file() and not hidden(rel) and not is_secret(rel):
             archive.write(item, f"{arcname}/{rel.as_posix()}")
 
 
@@ -138,6 +157,8 @@ def build_configs_zip(instance: Path, target: Path, selected: set[str] | None = 
                 add_file(archive, mc / name, name)
         else:
             for rel in sorted(selected):
+                if is_secret(rel):
+                    continue
                 if rel.startswith(("config/", "defaultconfigs/", "options.txt", "servers.dat")):
                     add_file(archive, mc / rel, rel)
     print(f"configs.zip: {target.stat().st_size / 1048576:.1f} МБ", flush=True)
@@ -145,7 +166,7 @@ def build_configs_zip(instance: Path, target: Path, selected: set[str] | None = 
 
 def read_selection(path: Path) -> tuple[set[str], set[str], set[str], Path | None]:
     data = json.loads(path.read_text(encoding="utf-8-sig"))
-    files = {str(item) for item in data.get("files", [])}
+    files = {str(item) for item in data.get("files", []) if not is_secret(str(item))}
     mods = data.get("mods", {})
     keep = {str(item) for item in mods.get("keep", [])}
     add = {str(item) for item in mods.get("add", [])}
@@ -164,6 +185,8 @@ def sync_selected_files(pack_root: Path, instance: Path, files: set[str]) -> Non
     prefixes = ("config/", "defaultconfigs/", "resourcepacks/", "shaderpacks/", "emotes/")
     copied = 0
     for rel in sorted(files):
+        if is_secret(rel):
+            continue
         if rel not in ("options.txt", "servers.dat") and not rel.startswith(prefixes):
             continue
         source = mc / rel

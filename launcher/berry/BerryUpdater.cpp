@@ -52,8 +52,11 @@ bool Updater::isNewer(const QString& candidate, const QString& current)
 {
     const QVersionNumber remote = QVersionNumber::fromString(normalizedVersion(candidate));
     const QVersionNumber local = QVersionNumber::fromString(normalizedVersion(current));
+    // A tag like "nightly" or a broken release name must not be reported as a
+    // newer version: there is no matching installer asset to download for it,
+    // so the old string fallback offered an update it could never install.
     if (remote.isNull() || local.isNull())
-        return normalizedVersion(candidate) != normalizedVersion(current);
+        return false;
     return QVersionNumber::compare(remote, local) > 0;
 }
 

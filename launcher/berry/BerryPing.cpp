@@ -160,6 +160,8 @@ ServerPing::Status probe(const QString& host, quint16 port, int timeoutMs)
         int shift = 0;
         while (offset < payload.size()) {
             const auto byte = static_cast<quint8>(payload.at(offset++));
+            if (shift > 28)
+                return -1;  // malformed varint: never shift past the int width
             result |= (byte & 0x7F) << shift;
             if ((byte & 0x80) == 0)
                 break;

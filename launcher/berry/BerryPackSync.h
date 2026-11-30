@@ -31,6 +31,11 @@ namespace berry {
 /// (".pw.toml") additionally point at a download and carry sha256/sha512 of it.
 /// Files are written straight into the instance with QSaveFile, so there are no
 /// temporary archives and no helper processes.
+///
+/// Mod metafiles are the exception: they are project metadata, not mods, and
+/// Prism's mod page chokes on a ".pw.toml" sitting in mods/. They live in
+/// ".berry/meta/mods/" instead, and the jar they point at is installed into
+/// mods/ as usual. Old copies left in mods/ are removed on the next sync.
 class PackSync : public QObject {
     Q_OBJECT
 

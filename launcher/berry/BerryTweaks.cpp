@@ -64,11 +64,27 @@ QStringList jarsIn(const QString& dir)
     return names;
 }
 
+/// Jar names in the pack are written the way their authors chose:
+/// "entity-model-features.jar", "entity_texture_features-...", "Quick_Skin_-_...".
+/// A prefix written with underscores therefore never matched the hyphenated
+/// jar, and its toggle silently did nothing. Compare letters and digits only.
+QString normalizedName(const QString& value)
+{
+    QString out;
+    out.reserve(value.size());
+    for (const QChar character : value) {
+        if (character.isLetterOrNumber())
+            out.append(character.toLower());
+    }
+    return out;
+}
+
 bool matchesPrefix(const QString& fileName, const QStringList& prefixes)
 {
-    const QString lower = fileName.toLower();
+    const QString name = normalizedName(fileName);
     for (const QString& prefix : prefixes) {
-        if (lower.startsWith(prefix.toLower()))
+        const QString wanted = normalizedName(prefix);
+        if (!wanted.isEmpty() && name.startsWith(wanted))
             return true;
     }
     return false;
@@ -89,12 +105,38 @@ int setEnabled(const QStringList& prefixes, bool enabled)
         QDir().mkpath(off);
 
     int moved = 0;
-    const QString source = enabled ? off : mods;
-    const QString target = enabled ? mods : off;
-    for (const QString& name : jarsIn(source)) {
-        if (!matchesPrefix(name, prefixes))
+    if (!enabled) {
+        for (const QString& name : jarsIn(mods)) {
+            if (!matchesPrefix(name, prefixes))
+                continue;
+            if (moveFile(QDir(mods).filePath(name), QDir(off).filePath(name)))
+                ++moved;
+        }
+        return moved;
+    }
+
+    // While a mod is switched off the pack may update it, and the new jar is
+    // downloaded and moved to berry-off as well. berry-off then holds two
+    // versions, and moving both back put two jars with the same mod id into
+    // mods/ — NeoForge refuses to start on that. Return only the newest jar
+    // for each prefix; older versions stay in berry-off.
+    QStringList remaining = jarsIn(off);
+    for (const QString& prefix : prefixes) {
+        QString newest;
+        QDateTime newestTime;
+        for (const QString& name : remaining) {
+            if (!matchesPrefix(name, { prefix }))
+                continue;
+            const QDateTime modified = QFileInfo(QDir(off).filePath(name)).lastModified();
+            if (newest.isEmpty() || modified > newestTime) {
+                newest = name;
+                newestTime = modified;
+            }
+        }
+        if (newest.isEmpty())
             continue;
-        if (moveFile(QDir(source).filePath(name), QDir(target).filePath(name)))
+        remaining.removeAll(newest);
+        if (moveFile(QDir(off).filePath(newest), QDir(mods).filePath(newest)))
             ++moved;
     }
     return moved;
@@ -244,6 +286,7 @@ void applyDistantHorizons()
         const QString source = QDir(root).filePath(name);
         QDir().mkpath(target);
         QDirIterator it(source, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+        bool movedEverything = true;
         while (it.hasNext()) {
             const QString path = it.next();
             const QString relative = QDir(source).relativeFilePath(path);
@@ -252,10 +295,15 @@ void applyDistantHorizons()
                 QDir().mkpath(destination);
             } else if (!QFileInfo::exists(destination)) {
                 QDir().mkpath(QFileInfo(destination).absolutePath());
-                QFile::rename(path, destination);
+                // A locked file cannot be moved; deleting the source folder
+                // afterwards would silently drop that LOD chunk. Keep whatever
+                // did not make it and let the next launch retry.
+                if (!QFile::rename(path, destination))
+                    movedEverything = false;
             }
         }
-        QDir(source).removeRecursively();
+        if (movedEverything)
+            QDir(source).removeRecursively();
     }
 }
 
@@ -285,6 +333,9 @@ void download(const QUrl& url, const QString& target, std::function<void(bool, c
     }
 
     auto* reply = APPLICATION->network()->get(request);
+    // If the reply is destroyed before finishing (window closes, request
+    // aborted) the helper was never deleted and its temp file stayed behind.
+    file->setParent(reply);
 
     QObject::connect(reply, &QNetworkReply::readyRead, file, [reply, file] { file->write(reply->readAll()); });
     QObject::connect(reply, &QNetworkReply::finished, file, [reply, file, target, done = std::move(done)] {
@@ -505,8 +556,19 @@ void Tweaks::installOptionalMod(const Mod& mod, std::function<void(bool, const Q
     const QString target = QDir(modsDir()).filePath(mod.filename);
     QDir().mkpath(modsDir());
 
-    if (QFileInfo::exists(target) && QFileInfo(target).size() == mod.size && !mod.sha512.isEmpty() &&
-        hashFile(target, QCryptographicHash::Sha512).toHex() == mod.sha512.toLatin1()) {
+    const auto verified = [&mod](const QString& path) {
+        return QFileInfo::exists(path) && (mod.size <= 0 || QFileInfo(path).size() == mod.size) &&
+               !mod.sha512.isEmpty() &&
+               hashFile(path, QCryptographicHash::Sha512).toHex() == mod.sha512.toLatin1();
+    };
+    if (verified(target)) {
+        done(true, QString());
+        return;
+    }
+    // The mod may simply be switched off (its jar sits in berry-off). Move the
+    // verified copy back instead of downloading the same 28 MB again.
+    const QString disabled = QDir(offDir()).filePath(mod.filename);
+    if (verified(disabled) && moveFile(disabled, target)) {
         done(true, QString());
         return;
     }

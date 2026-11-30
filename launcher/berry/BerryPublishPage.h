@@ -114,6 +114,9 @@ class BerryPublishPage : public QWidget, public BasePage {
     void setCategorySelected(bool selected);
     void showDetails(QTreeWidgetItem* row);
 
+    /// The instance being published from. Needed only to refuse a publish
+    /// while the game has the pack files open.
+    MinecraftInstance* m_instance = nullptr;
     QString m_gameRoot;
     QString m_packRoot;
     QString m_developeDir;
@@ -126,6 +129,7 @@ class BerryPublishPage : public QWidget, public BasePage {
     QTreeWidget* m_tree = nullptr;
     QTreeWidget* m_preview = nullptr;
     QLineEdit* m_search = nullptr;
+    QLabel* m_context = nullptr;
     QLabel* m_count = nullptr;
     QLabel* m_hint = nullptr;
     QLabel* m_details = nullptr;

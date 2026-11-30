@@ -49,7 +49,7 @@ class PageModel : public QAbstractListModel {
     {
         switch (role) {
             case Qt::DisplayRole:
-                return m_pages.at(index.row())->displayName();
+                return m_pages.at(index.row())->title();
             case Qt::DecorationRole: {
                 QIcon icon = m_pages.at(index.row())->icon();
                 if (icon.isNull())

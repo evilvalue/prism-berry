@@ -28,30 +28,46 @@ class InstancePageProvider : protected QObject, public BasePageProvider {
     virtual QList<BasePage*> getPages() override
     {
         QList<BasePage*> values;
+
+        // Every page keeps Prism's behaviour; only its navigation label is
+        // replaced, because this build of the launcher is Russian and its
+        // editor should read like the rest of BerryTrip, not like Prism.
+        const auto add = [&values](BasePage* page, const QString& title) {
+            page->setTitleOverride(title);
+            values.append(page);
+            return page;
+        };
+
         // BerryTrip's page comes first: the editor opens on it for developers.
-        values.append(new berry::BerryPublishPage(inst));
-        values.append(new LogPage(inst));
-        values.append(new VersionPage(inst));
-        values.append(ManagedPackPage::createPage(inst));
-        auto modsPage = new ModFolderPage(inst, inst->loaderModList());
+        add(new berry::BerryPublishPage(inst), tr("Публикация"));
+        add(new LogPage(inst), tr("Журнал"));
+        add(new VersionPage(inst), tr("Версия"));
+        add(ManagedPackPage::createPage(inst), tr("Сборка (пак)"));
+
+        // .pw.toml files are packwiz metadata, not mods. They never belong in
+        // the instance mods folder: the loader and Prism's own mod installer
+        // both treat a stray .toml there as a broken mod. PackSync keeps them
+        // in .berry/meta instead, and the filter below only accepts real mods.
+        auto* modsPage = new ModFolderPage(inst, inst->loaderModList());
         modsPage->setFilter("%1 (*.zip *.jar *.litemod *.nilmod)");
-        values.append(modsPage);
-        values.append(new CoreModFolderPage(inst, inst->coreModList()));
-        values.append(new NilModFolderPage(inst, inst->nilModList()));
-        values.append(new ResourcePackPage(inst, inst->resourcePackList()));
-        values.append(new GlobalDataPackPage(inst));
-        values.append(new TexturePackPage(inst, inst->texturePackList()));
-        values.append(new ShaderPackPage(inst, inst->shaderPackList()));
-        values.append(new NotesPage(inst));
-        values.append(new WorldListPage(inst, inst->worldList()));
-        values.append(new ServersPage(inst));
-        values.append(new ScreenshotsPage(FS::PathCombine(inst->gameRoot(), "screenshots")));
-        values.append(new InstanceSettingsPage(inst));
-        values.append(new OtherLogsPage("logs", tr("Other Logs"), "Other-Logs", inst));
+        add(modsPage, tr("Моды"));
+
+        add(new CoreModFolderPage(inst, inst->coreModList()), tr("Моды ядра"));
+        add(new NilModFolderPage(inst, inst->nilModList()), tr("Моды Nil"));
+        add(new ResourcePackPage(inst, inst->resourcePackList()), tr("Ресурспаки"));
+        add(new GlobalDataPackPage(inst), tr("Датапаки"));
+        add(new TexturePackPage(inst, inst->texturePackList()), tr("Текстуры"));
+        add(new ShaderPackPage(inst, inst->shaderPackList()), tr("Шейдеры"));
+        add(new NotesPage(inst), tr("Заметки"));
+        add(new WorldListPage(inst, inst->worldList()), tr("Миры"));
+        add(new ServersPage(inst), tr("Серверы"));
+        add(new ScreenshotsPage(FS::PathCombine(inst->gameRoot(), "screenshots")), tr("Скриншоты"));
+        add(new InstanceSettingsPage(inst), tr("Настройки"));
+        add(new OtherLogsPage("logs", tr("Other Logs"), "Other-Logs", inst), tr("Другие логи"));
         return values;
     }
 
-    virtual QString dialogTitle() override { return tr("Edit Instance (%1)").arg(inst->name()); }
+    virtual QString dialogTitle() override { return tr("Редактор сборки — %1").arg(inst->name()); }
 
    protected:
     MinecraftInstance* inst;

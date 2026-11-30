@@ -109,6 +109,10 @@ class Reader {
                 break;
             case 7: {
                 const qint32 size = i32();
+                if (size < 0 || size > m_data.size()) {
+                    m_ok = false;
+                    break;
+                }
                 bytes(size);
                 break;
             }
@@ -133,11 +137,21 @@ class Reader {
                 break;
             case 11: {
                 const qint32 size = i32();
+                // Guard before multiplying: a huge (or negative) count in a
+                // damaged servers.dat would otherwise overflow the byte count.
+                if (size < 0 || size > m_data.size() / 4) {
+                    m_ok = false;
+                    break;
+                }
                 bytes(size * 4);
                 break;
             }
             case 12: {
                 const qint32 size = i32();
+                if (size < 0 || size > m_data.size() / 8) {
+                    m_ok = false;
+                    break;
+                }
                 bytes(size * 8);
                 break;
             }

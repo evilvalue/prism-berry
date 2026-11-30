@@ -146,14 +146,34 @@ class PopupFilter : public QObject {
     bool eventFilter(QObject* watched, QEvent* event) override
     {
         if (event->type() == QEvent::Show) {
-            if (auto* box = qobject_cast<QMessageBox*>(watched)) {
+            auto* widget = qobject_cast<QWidget*>(watched);
+            if (!widget)
+                return QObject::eventFilter(watched, event);
+            // Only Prism's own windows belong to the panel. Swallowing every
+            // message box of the process hid the confirmations of the instance
+            // editor and of the mod download dialog as well, so their buttons
+            // looked dead: those dialogs live in a different window and must
+            // keep their boxes.
+            QWidget* host = m_panel ? m_panel->window() : nullptr;
+            QWidget* owner = widget->parentWidget();
+            const bool ours = !host || !owner || owner == host || host->isAncestorOf(owner);
+            if (!ours)
+                return QObject::eventFilter(watched, event);
+            // Never swallow the Show event itself: hiding a QMessageBox from
+            // inside its own Show event left the modal exec() waiting on a
+            // window that never appeared, and Qt does not expect a filtered
+            // Show. Close it once Qt has finished showing it instead.
+            if (auto* box = qobject_cast<QMessageBox*>(widget)) {
                 m_panel->notice(box->text().isEmpty() ? box->windowTitle() : box->text());
-                box->hide();
-                return true;
+                QTimer::singleShot(0, box, &QMessageBox::accept);
+                return QObject::eventFilter(watched, event);
             }
-            if (qobject_cast<QProgressDialog*>(watched) || qobject_cast<QWizard*>(watched)) {
-                static_cast<QWidget*>(watched)->hide();
-                return true;
+            if (qobject_cast<QProgressDialog*>(widget) || qobject_cast<QWizard*>(widget)) {
+                QTimer::singleShot(0, widget, [widget] {
+                    if (auto* dialog = qobject_cast<QDialog*>(widget))
+                        dialog->reject();
+                });
+                return QObject::eventFilter(watched, event);
             }
         }
         return QObject::eventFilter(watched, event);
@@ -3167,49 +3187,6 @@ void Panel::resizeEvent(QResizeEvent* event)
     QWidget::resizeEvent(event);
     layoutSkinDrawer();
     repositionToast();
-}
-
-void Panel::refreshLanguages(bool allowDownload)
-{
-    if (!m_language || !APPLICATION)
-        return;
-    auto* translations = APPLICATION->translations();
-    if (!translations) {
-        m_language->addItem(tr("Только русский (переводы недоступны)"), QString());
-        return;
-    }
-
-    // The index lives online; ask for it once, then repopulate on modelReset.
-    if (allowDownload) {
-        static bool asked = false;
-        if (!asked) {
-            asked = true;
-            translations->downloadIndex();
-        }
-    }
-
-    const QString current = APPLICATION->settings()->get(QStringLiteral("Language")).toString();
-    const bool systemLocale = APPLICATION->settings()->get(QStringLiteral("UseSystemLocale")).toBool();
-
-    const QSignalBlocker blocker(m_language);
-    m_language->clear();
-    m_language->addItem(tr("Как в системе (%1)").arg(QLocale::system().nativeLanguageName()), QString());
-    for (int row = 0; row < translations->rowCount(); ++row) {
-        const QModelIndex index = translations->index(row, 0);
-        const QString key = translations->data(index, Qt::UserRole).toString();
-        const QString name = translations->data(index, Qt::DisplayRole).toString();
-        if (key.isEmpty() || name.isEmpty())
-            continue;
-        m_language->addItem(name, key);
-    }
-    const int position = m_language->findData(systemLocale ? QString() : current);
-    m_language->setCurrentIndex(position >= 0 ? position : 0);
-
-    if (m_languageHint) {
-        m_languageHint->setText(translations->rowCount() <= 0
-                                    ? tr("Список языков подгрузится, когда появится интернет.")
-                                    : tr("Перевод скачается при выборе. Остальное — после перезапуска."));
-    }
 }
 
 // --------------------------------------------------------------- window shell

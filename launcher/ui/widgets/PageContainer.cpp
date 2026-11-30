@@ -156,9 +156,14 @@ void PageContainer::refreshContainer()
 
 void PageContainer::createUI()
 {
+    // Object names let the instance editor restyle the pages without
+    // touching every page: a dark navigation column instead of Prism's list.
+    setObjectName(QStringLiteral("pageContainer"));
     m_pageStack = new QStackedLayout;
     m_pageList = new PageView;
+    m_pageList->setObjectName(QStringLiteral("pageList"));
     m_header = new QLabel();
+    m_header->setObjectName(QStringLiteral("pageHeader"));
 
     QFont headerLabelFont = m_header->font();
     headerLabelFont.setBold(true);
@@ -187,7 +192,7 @@ void PageContainer::createUI()
 void PageContainer::retranslate()
 {
     if (m_currentPage) {
-        m_header->setText(m_currentPage->displayName());
+        m_header->setText(m_currentPage->title());
     }
 
     for (auto* page : m_model->pages()) {
@@ -222,7 +227,7 @@ void PageContainer::showPage(int row)
     }
     if (m_currentPage) {
         m_pageStack->setCurrentIndex(m_currentPage->stackIndex);
-        m_header->setText(m_currentPage->displayName());
+        m_header->setText(m_currentPage->title());
         m_currentPage->opened();
     } else {
         m_pageStack->setCurrentIndex(0);

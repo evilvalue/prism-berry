@@ -54,6 +54,21 @@ bool isSafeRelativePath(const QString& path)
     return true;
 }
 
+/// packwiz keeps a metafile next to every jar it manages. A ".pw.toml" in the
+/// instance's mods folder is project metadata, not a mod: NeoForge ignores it,
+/// but Prism's mod page and its "add mod" flow treat it as a broken file, and a
+/// developer installing a mod from the instance editor hits it every time. Mod
+/// metafiles are therefore kept in a private cache outside mods/.
+bool isModMetafile(const QString& path)
+{
+    return path.startsWith(QLatin1String("mods/")) && path.endsWith(QLatin1String(".pw.toml"));
+}
+
+QString metafileCachePath(const QString& entryPath)
+{
+    return QStringLiteral(".berry/meta/") + entryPath;
+}
+
 /// Files Minecraft itself writes settings into. The pack ships their defaults
 /// for a fresh install only: replacing them on every sync would wipe everything
 /// the player changed in game (and did, on each launch and after each exit).
@@ -296,6 +311,18 @@ PackSync::Plan PackSync::buildPlan(const QString& root, const QHash<QString, Ent
         plan.jobs.append(job);
         return true;
     };
+    // Optional client mods are not deleted when the player turns them off:
+    // Tweaks moves the jar to berry-off/. The pack still lists that jar, so
+    // without this check every launch downloaded it again into mods/ only for
+    // Tweaks to move it back after the sync. A matching copy in berry-off is
+    // just as good as one in mods/ for the purpose of "the pack is installed".
+    const auto matchesDisabledCopy = [&root](const QString& diskPath, const QString& hashFormat,
+                                             const QByteArray& hash) {
+        if (!diskPath.startsWith(QLatin1String("mods/")) || diskPath.count(QLatin1Char('/')) != 1)
+            return false;
+        const QString disabled = QDir(root).filePath(QStringLiteral("berry-off/") + QFileInfo(diskPath).fileName());
+        return QFileInfo::exists(disabled) && hashFile(disabled, hashFormat) == hash;
+    };
 
     for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
         if (it->metafile)
@@ -344,6 +371,10 @@ PackSync::Plan PackSync::buildPlan(const QString& root, const QHash<QString, Ent
             plan.satisfied.append(it.key());
             continue;
         }
+        if (matchesDisabledCopy(it.key(), it->hashFormat, it->hash)) {
+            plan.satisfied.append(it.key());
+            continue;
+        }
 
         Job job;
         job.kind = Job::Kind::Blob;
@@ -363,7 +394,23 @@ PackSync::Plan PackSync::buildPlan(const QString& root, const QHash<QString, Ent
     for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
         if (!it->metafile)
             continue;
-        const QString localPath = QDir(root).filePath(it.key());
+        const bool cached = isModMetafile(it.key());
+        const QString localPath = QDir(root).filePath(cached ? metafileCachePath(it.key()) : it.key());
+
+        // Launchers before this change dropped the metafile into mods/. Move the
+        // pack's current copy into the cache instead of downloading it again.
+        if (cached && !QFileInfo::exists(localPath)) {
+            const QString legacy = QDir(root).filePath(it.key());
+            if (QFileInfo::exists(legacy)) {
+                if (hashFile(legacy, it->hashFormat) == it->hash) {
+                    QDir().mkpath(QFileInfo(localPath).absolutePath());
+                    QFile::rename(legacy, localPath);
+                } else {
+                    QFile::remove(legacy);
+                }
+            }
+        }
+
         const bool metafileOk = QFileInfo::exists(localPath) && hashFile(localPath, it->hashFormat) == it->hash;
 
         if (metafileOk) {
@@ -384,7 +431,8 @@ PackSync::Plan PackSync::buildPlan(const QString& root, const QHash<QString, Ent
                     plan.satisfied.append(it.key());
                     continue;
                 }
-                if (hashFile(payloadPath, payload.hashFormat) == payload.hash) {
+                if (hashFile(payloadPath, payload.hashFormat) == payload.hash ||
+                    matchesDisabledCopy(payload.diskPath, payload.hashFormat, payload.hash)) {
                     plan.satisfied.append(it.key());
                     continue;
                 }
@@ -401,7 +449,7 @@ PackSync::Plan PackSync::buildPlan(const QString& root, const QHash<QString, Ent
         Job job;
         job.kind = Job::Kind::Metafile;
         job.entryPath = it.key();
-        job.diskPath = it.key();
+        job.diskPath = cached ? metafileCachePath(it.key()) : it.key();
         job.url = Config::packFileUrl(it.key());
         job.hashFormat = it->hashFormat;
         job.hash = it->hash;
@@ -432,6 +480,16 @@ PackSync::Plan PackSync::buildPlan(const QString& root, const QHash<QString, Ent
         const QString sidecar = full + QStringLiteral(".new");
         if (QFileInfo::exists(sidecar) && hashFile(sidecar, it->hashFormat) == it->hash)
             QFile::remove(sidecar);
+    }
+
+    // Anything still in mods/ as .pw.toml is leftover metadata (an old sync, a
+    // copy that could not be moved). It is never a player file and it breaks
+    // installing mods from the instance editor, so drop it.
+    const QDir modsDir(QDir(root).filePath(QStringLiteral("mods")));
+    const QStringList leftovers = modsDir.entryList({ QStringLiteral("*.pw.toml") }, QDir::Files, QDir::Name);
+    for (const QString& name : leftovers) {
+        if (QFile::remove(modsDir.filePath(name)))
+            plan.removed.append(QStringLiteral("mods/") + name);
     }
 
     return plan;
@@ -590,7 +648,10 @@ void PackSync::onMetafileInstalled(const Job& job, const QString& localPath)
         MetafileResult result;
         Job payload;
         QString error;
-        if (!readMetafile(localPath, job.diskPath, &payload, &error)) {
+        // The cache path is not the pack path: the jar goes next to the mod's
+        // index entry (mods/), not next to the cached metafile.
+        const QString metafilePath = job.entryPath.isEmpty() ? job.diskPath : job.entryPath;
+        if (!readMetafile(localPath, metafilePath, &payload, &error)) {
             result.error = error;
             return result;
         }

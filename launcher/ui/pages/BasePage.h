@@ -66,6 +66,12 @@ class BasePage {
     virtual void setParentContainer(BasePageContainer* container) { m_container = container; };
     virtual void retranslate() {}
 
+    /// Label shown in the page list and in the window header. Pages keep their
+    /// translated displayName(); the BerryTrip instance editor overrides it
+    /// with the wording of the launcher instead of Prism's stock text.
+    QString title() const { return m_title.isEmpty() ? displayName() : m_title; }
+    void setTitleOverride(const QString& title) { m_title = title; }
+
    public:
     int stackIndex = -1;
     int listIndex = -1;
@@ -73,6 +79,7 @@ class BasePage {
    protected:
     BasePageContainer* m_container = nullptr;
     bool isOpened = false;
+    QString m_title;
 };
 
 using BasePagePtr = std::shared_ptr<BasePage>;

@@ -256,8 +256,11 @@ QString Skins::copyInto(const QString& source, bool cape, QString* error)
         return {};
     }
     if (cape) {
+        // A cape is exactly twice as wide as it is tall. The old check only
+        // divided the height by half the width, so 64×64 and 128×96 passed
+        // while QuickSkin refused them later in game.
         if (!powerOfTwo(size.width()) || size.width() < MinSize || size.width() > MaxSize ||
-            size.height() % (size.width() / 2) != 0) {
+            size.height() != size.width() / 2) {
             *error = QStringLiteral("плащ должен быть 2:1: 64×32, 128×64, 256×128 … 2048×1024");
             return {};
         }
@@ -301,12 +304,27 @@ QString Skins::copyInto(const QString& source, bool cape, QString* error)
         *error = QStringLiteral("не удалось скопировать файл в %1").arg(dir);
         return {};
     }
-    QFile::remove(target);
+    // Move the old file aside instead of deleting it first: if the rename of
+    // the new copy fails, the skin the player already had use of is restored.
+    QString previous;
+    if (QFileInfo::exists(target)) {
+        previous = target + QStringLiteral(".old");
+        QFile::remove(previous);
+        if (!QFile::rename(target, previous)) {
+            QFile::remove(temp);
+            *error = QStringLiteral("не удалось заменить файл в %1").arg(dir);
+            return {};
+        }
+    }
     if (!QFile::rename(temp, target)) {
         QFile::remove(temp);
+        if (!previous.isEmpty())
+            QFile::rename(previous, target);
         *error = QStringLiteral("не удалось сохранить файл в %1").arg(dir);
         return {};
     }
+    if (!previous.isEmpty())
+        QFile::remove(previous);
     return target;
 }
 
@@ -476,6 +494,10 @@ QVector<Skins::Entry> Skins::entries(bool cape)
     const QString active = cape ? activeCapeHash() : QStringLiteral("sha256-") + activeSkinHash();
     for (const QString& dir : { cape ? libraryCapes() : librarySkins(),
                                 cape ? instanceCapes() : instanceSkins() }) {
+        // An empty path makes QDirIterator walk the process working directory,
+        // which would list unrelated PNGs as skins.
+        if (dir.isEmpty())
+            continue;
         QDirIterator it(dir, QDir::Files);
         while (it.hasNext()) {
             const QString path = it.next();

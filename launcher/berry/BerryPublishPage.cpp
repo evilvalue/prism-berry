@@ -20,6 +20,7 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -42,6 +43,7 @@
 #include <QTabWidget>
 #include <QTextCursor>
 #include <QTreeWidget>
+#include <QUrl>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -74,6 +76,21 @@ bool isHiddenPath(const QString& path)
             return true;
     }
     return false;
+}
+
+/// The author's credentials, not pack content: the Telegram login token, the
+/// legacy link file and the TLS keystore. They live under config/ like normal
+/// files, so without this the publish page offered them by default and the
+/// token would have been uploaded into the public pack and both archives.
+bool isSecretPath(const QString& path)
+{
+    const QString lower = path.toLower();
+    if (lower.endsWith(".p12") || lower.endsWith(".pfx") || lower.endsWith(".keystore") || lower.endsWith(".jks"))
+        return true;
+    if (!lower.contains(QLatin1String("berryauth")) && !lower.contains(QLatin1String("berrytrip")))
+        return false;
+    return lower.contains(QLatin1String("token")) || lower.contains(QLatin1String("link")) ||
+           lower.contains(QLatin1String("secret")) || lower.contains(QLatin1String("password"));
 }
 
 /// MD5 of a file, used to tell a real content change from a copied copy.
@@ -140,7 +157,7 @@ QString BerryPublishPage::developeDir()
 }
 
 BerryPublishPage::BerryPublishPage(MinecraftInstance* instance, QWidget* parent)
-    : QWidget(parent), m_gameRoot(instance ? instance->gameRoot() : QString())
+    : QWidget(parent), m_instance(instance), m_gameRoot(instance ? instance->gameRoot() : QString())
 {
     m_developeDir = developeDir();
     m_packRoot = envValue(m_developeDir, QStringLiteral("PACKWIZ_DIR"));
@@ -215,6 +232,50 @@ void BerryPublishPage::buildUi()
     intro->setWordWrap(true);
     intro->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
     root->addWidget(intro);
+
+    // Where the publish will write. A wrong PACKWIZ_DIR is the most common
+    // reason publishing "does nothing", so it is visible without opening .env.
+    auto* contextRow = new QHBoxLayout();
+    contextRow->setSpacing(8);
+    m_context = new QLabel(this);
+    m_context->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Dim.name()));
+    m_context->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_context->setText(m_packRoot.isEmpty()
+                           ? tr("Пак не найден — проверь PACKWIZ_DIR в develope/.env")
+                           : tr("Пак: %1").arg(QDir::toNativeSeparators(m_packRoot)));
+    if (!m_gameRoot.isEmpty())
+        m_context->setToolTip(tr("Инстанс: %1").arg(QDir::toNativeSeparators(m_gameRoot)));
+    contextRow->addWidget(m_context, 1);
+
+    auto* refresh = new QPushButton(tr("Обновить список"), this);
+    refresh->setFixedHeight(30);
+    refresh->setToolTip(tr("Перечитать файлы инстанса и пака, не закрывая редактор"));
+    connect(refresh, &QPushButton::clicked, this, [this] {
+        scan();
+        populate();
+        buildPreview();
+        setStatus(tr("Список обновлён: %1 файлов.").arg(m_items.size()), theme::Muted);
+    });
+    contextRow->addWidget(refresh);
+
+    auto* packFolder = new QPushButton(tr("Пак"), this);
+    packFolder->setFixedHeight(30);
+    packFolder->setToolTip(tr("Открыть папку packwiz"));
+    connect(packFolder, &QPushButton::clicked, this, [this] {
+        if (!m_packRoot.isEmpty())
+            QDesktopServices::openUrl(QUrl::fromLocalFile(m_packRoot));
+    });
+    contextRow->addWidget(packFolder);
+
+    auto* instanceFolder = new QPushButton(tr("Инстанс"), this);
+    instanceFolder->setFixedHeight(30);
+    instanceFolder->setToolTip(tr("Открыть папку minecraft инстанса"));
+    connect(instanceFolder, &QPushButton::clicked, this, [this] {
+        if (!m_gameRoot.isEmpty())
+            QDesktopServices::openUrl(QUrl::fromLocalFile(m_gameRoot));
+    });
+    contextRow->addWidget(instanceFolder);
+    root->addLayout(contextRow);
 
     m_tabs = new QTabWidget(this);
     m_tabs->setDocumentMode(true);
@@ -408,79 +469,82 @@ void BerryPublishPage::addItem(Item item)
 
 void BerryPublishPage::scanMods()
 {
-    if (m_packRoot.isEmpty() || !QFileInfo::exists(QDir(m_packRoot).filePath(QStringLiteral("pack.toml"))))
-        return;
-
-    const QDir packMods(QDir(m_packRoot).filePath(QStringLiteral("mods")));
     const QDir gameMods(QDir(m_gameRoot).filePath(QStringLiteral("mods")));
     QSet<QString> packJars;
     QSet<QString> packMetaJars;
 
-    const QStringList metafiles = packMods.entryList({ QStringLiteral("*.pw.toml") }, QDir::Files, QDir::Name);
-    for (const QString& meta : metafiles) {
-        QFile file(packMods.filePath(meta));
-        if (!file.open(QIODevice::ReadOnly))
-            continue;
-        const QString text = QString::fromUtf8(file.readAll());
-        const QString filename = field(text, QStringLiteral("filename"));
-        const QString name = field(text, QStringLiteral("name"));
-        const QString side = field(text, QStringLiteral("side"));
-        const QString url = field(text, QStringLiteral("url"));
-        if (!filename.isEmpty())
-            packMetaJars.insert(filename);
+    // A missing pack still lets the author see the instance's own jars: that is
+    // how a new pack is started, and an empty list looked like a broken page.
+    const bool hasPack = !m_packRoot.isEmpty() && QFileInfo::exists(QDir(m_packRoot).filePath(QStringLiteral("pack.toml")));
+    if (hasPack) {
+        const QDir packMods(QDir(m_packRoot).filePath(QStringLiteral("mods")));
 
-        QString source = QStringLiteral("Пак");
-        if (url.contains(QStringLiteral("modrinth"), Qt::CaseInsensitive))
-            source = QStringLiteral("Modrinth");
-        else if (url.contains(QStringLiteral("curseforge"), Qt::CaseInsensitive) ||
-                 url.contains(QStringLiteral("forgecdn"), Qt::CaseInsensitive))
-            source = QStringLiteral("CurseForge");
-        else if (!url.isEmpty())
-            source = QStringLiteral("Сайт");
+        const QStringList metafiles = packMods.entryList({ QStringLiteral("*.pw.toml") }, QDir::Files, QDir::Name);
+        for (const QString& meta : metafiles) {
+            QFile file(packMods.filePath(meta));
+            if (!file.open(QIODevice::ReadOnly))
+                continue;
+            const QString text = QString::fromUtf8(file.readAll());
+            const QString filename = field(text, QStringLiteral("filename"));
+            const QString name = field(text, QStringLiteral("name"));
+            const QString side = field(text, QStringLiteral("side"));
+            const QString url = field(text, QStringLiteral("url"));
+            if (!filename.isEmpty())
+                packMetaJars.insert(filename);
 
-        qint64 size = QFileInfo(packMods.filePath(filename)).size();
-        if (size <= 0)
-            size = QFileInfo(gameMods.filePath(filename)).size();
+            QString source = QStringLiteral("Пак");
+            if (url.contains(QStringLiteral("modrinth"), Qt::CaseInsensitive))
+                source = QStringLiteral("Modrinth");
+            else if (url.contains(QStringLiteral("curseforge"), Qt::CaseInsensitive) ||
+                     url.contains(QStringLiteral("forgecdn"), Qt::CaseInsensitive))
+                source = QStringLiteral("CurseForge");
+            else if (!url.isEmpty())
+                source = QStringLiteral("Сайт");
 
-        Item item;
-        item.category = Mods;
-        item.name = name.isEmpty() ? QFileInfo(filename).completeBaseName() : name;
-        item.relPath = QStringLiteral("mods/") + meta;
-        item.source = side == QLatin1String("server") ? tr("Только сервер") : source;
-        item.meta = side == QLatin1String("client")   ? tr("клиент")
-                    : side == QLatin1String("server") ? tr("не для клиента")
-                                                      : tr("обе стороны");
-        if (size > 0)
-            item.meta += QStringLiteral(" · ") + humanSize(size);
-        item.size = size;
-        item.autoDownload = side != QLatin1String("server");
-        item.local = false;
-        item.locked = side == QLatin1String("server");
-        item.selected = true;
-        addItem(item);
+            qint64 size = QFileInfo(packMods.filePath(filename)).size();
+            if (size <= 0)
+                size = QFileInfo(gameMods.filePath(filename)).size();
 
-        if (!filename.isEmpty())
-            packJars.insert(filename);
-    }
+            Item item;
+            item.category = Mods;
+            item.name = name.isEmpty() ? QFileInfo(filename).completeBaseName() : name;
+            item.relPath = QStringLiteral("mods/") + meta;
+            item.source = side == QLatin1String("server") ? tr("Только сервер") : source;
+            item.meta = side == QLatin1String("client")   ? tr("клиент")
+                        : side == QLatin1String("server") ? tr("не для клиента")
+                                                          : tr("обе стороны");
+            if (size > 0)
+                item.meta += QStringLiteral(" · ") + humanSize(size);
+            item.size = size;
+            item.autoDownload = side != QLatin1String("server");
+            item.local = false;
+            item.locked = side == QLatin1String("server");
+            item.selected = true;
+            addItem(item);
 
-    // Raw jars live in the pack and are downloaded straight from Pages; they
-    // have no Modrinth/CurseForge metadata, so they are shown as pack files.
-    const QStringList rawJars = packMods.entryList({ QStringLiteral("*.jar") }, QDir::Files, QDir::Name);
-    for (const QString& jar : rawJars) {
-        if (packJars.contains(jar))
-            continue;
-        Item item;
-        item.category = Mods;
-        item.name = QFileInfo(jar).completeBaseName();
-        item.relPath = QStringLiteral("mods/") + jar;
-        item.source = tr("В паке");
-        item.meta = tr("локальный в паке");
-        item.size = QFileInfo(packMods.filePath(jar)).size();
-        item.autoDownload = false;
-        item.local = false;
-        item.selected = true;
-        packJars.insert(jar);
-        addItem(item);
+            if (!filename.isEmpty())
+                packJars.insert(filename);
+        }
+
+        // Raw jars live in the pack and are downloaded straight from Pages; they
+        // have no Modrinth/CurseForge metadata, so they are shown as pack files.
+        const QStringList rawJars = packMods.entryList({ QStringLiteral("*.jar") }, QDir::Files, QDir::Name);
+        for (const QString& jar : rawJars) {
+            if (packJars.contains(jar))
+                continue;
+            Item item;
+            item.category = Mods;
+            item.name = QFileInfo(jar).completeBaseName();
+            item.relPath = QStringLiteral("mods/") + jar;
+            item.source = tr("В паке");
+            item.meta = tr("локальный в паке");
+            item.size = QFileInfo(packMods.filePath(jar)).size();
+            item.autoDownload = false;
+            item.local = false;
+            item.selected = true;
+            packJars.insert(jar);
+            addItem(item);
+        }
     }
 
     // Jars the developer dropped into the instance by hand. They are not part
@@ -545,7 +609,8 @@ void BerryPublishPage::scanConfigs()
         while (it.hasNext()) {
             const QString path = it.next();
             const QString rel = folder + QLatin1Char('/') + QDir(root).relativeFilePath(path);
-            if (isHiddenPath(rel) || rel.endsWith(QStringLiteral(".pw.toml")) || rel.endsWith(QStringLiteral(".new")))
+            if (isHiddenPath(rel) || isSecretPath(rel) || rel.endsWith(QStringLiteral(".pw.toml")) ||
+                rel.endsWith(QStringLiteral(".new")))
                 continue;
             Item item;
             item.category = Configs;
@@ -748,6 +813,7 @@ void BerryPublishPage::refreshSummary()
     const bool blocked = removedMods > 0 && !m_confirm->isChecked();
     m_publish->setEnabled(selected > 0 && !blocked && !m_publishing && !m_developeDir.isEmpty());
     m_publish->setText(tr("Опубликовать (%1)").arg(selected));
+    m_publish->setToolTip(tr("develope/push.ps1: обновит пак, архивы новой установки и сервер"));
 }
 
 void BerryPublishPage::showDetails(QTreeWidgetItem* row)
@@ -1036,6 +1102,18 @@ void BerryPublishPage::publish()
 {
     if (m_publishing || m_developeDir.isEmpty())
         return;
+
+    // push.py copies jars and configs out of the instance; doing that while the
+    // game holds them open either fails half-way or publishes a mixed state.
+    if (m_instance && m_instance->isRunning()) {
+        setStatus(tr("Закрой Minecraft: файлы сборки нельзя менять на ходу."), theme::Warn);
+        return;
+    }
+    if (m_packRoot.isEmpty() || !QFileInfo::exists(QDir(m_packRoot).filePath(QStringLiteral("pack.toml")))) {
+        setStatus(tr("Пак не найден: проверь PACKWIZ_DIR в develope/.env — публиковать некуда."), theme::Err);
+        return;
+    }
+
     if (!writeSelection()) {
         setStatus(tr("Не удалось сохранить выбор. Проверь папку develope."), theme::Err);
         return;
@@ -1064,8 +1142,19 @@ void BerryPublishPage::publish()
     connect(process, &QProcess::readyReadStandardOutput, this, [this, process] {
         appendLog(QString::fromLocal8Bit(process->readAllStandardOutput()));
     });
-    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError) {
+    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
         appendLog(process->errorString() + QLatin1Char('\n'));
+        // If powershell.exe cannot start, QProcess emits no finished() and the
+        // page stayed locked with every button disabled until the editor was
+        // reopened. Release it here in that one case.
+        if (error != QProcess::FailedToStart)
+            return;
+        m_publishing = false;
+        m_confirm->setEnabled(true);
+        m_all->setEnabled(true);
+        m_none->setEnabled(true);
+        m_publish->setEnabled(true);
+        setStatus(tr("Не удалось запустить публикацию: %1").arg(process->errorString()), theme::Err);
     });
     connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this, process](int code, QProcess::ExitStatus) {
