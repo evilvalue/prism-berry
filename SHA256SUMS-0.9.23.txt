@@ -1,0 +1,2 @@
+1c6e3b4bc0e8f68ca72d89d4a320cbdc9a1c52951f63effb137cdbb879f09ecf *BerryTrip-win64.zip
+88c05ad49af136f13556ca23531c99680780902885cf898b0577411f90048dba *logs/BerryTrip-Setup-0.9.23.exe

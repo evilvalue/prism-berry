@@ -637,6 +637,51 @@ void ensureTranslationPack()
         settings.setValue(QStringLiteral("tweaks/ru_pack_added"), true);
 }
 
+/// Voice chat reaches everyone already connected: the mod writes
+/// "disabled=false" on a fresh install, but a player who switched it off once
+/// (or dismissed the onboarding with it off) stayed unreachable forever,
+/// because config/ belongs to the player and sync never overwrites it. This
+/// turns it on exactly once per install and leaves the microphone muted, so a
+/// player who never touched the settings is audible only after enabling it.
+void ensureVoiceChat()
+{
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    if (settings.value(QStringLiteral("tweaks/voicechat_v1"), false).toBool())
+        return;
+
+    const QString path = QDir(gameDir()).filePath(QStringLiteral("config/voicechat/voicechat-client.properties"));
+    if (!QFileInfo::exists(path))
+        return;
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return;
+    QStringList lines = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'));
+    file.close();
+
+    bool disabled = false;
+    bool mutedOnJoin = false;
+    for (const QString& line : lines) {
+        if (line.startsWith(QStringLiteral("disabled=")))
+            disabled = line.trimmed().endsWith(QStringLiteral("=true"));
+        else if (line.startsWith(QStringLiteral("mute_on_join=")))
+            mutedOnJoin = line.trimmed().endsWith(QStringLiteral("=true"));
+    }
+    if (!disabled && mutedOnJoin) {
+        settings.setValue(QStringLiteral("tweaks/voicechat_v1"), true);
+        return;
+    }
+
+    for (int i = 0; i < lines.size(); ++i) {
+        if (lines.at(i).startsWith(QStringLiteral("disabled=")))
+            lines[i] = QStringLiteral("disabled=false");
+        else if (lines.at(i).startsWith(QStringLiteral("mute_on_join=")))
+            lines[i] = QStringLiteral("mute_on_join=true");
+    }
+    if (writeLines(path, lines))
+        settings.setValue(QStringLiteral("tweaks/voicechat_v1"), true);
+}
+
 void Tweaks::applyAll()
 {
     if (gameDir().isEmpty())
@@ -683,6 +728,7 @@ void Tweaks::applyAll()
     applyIfChanged(QStringLiteral("shaders"), shadersEnabled(), QStringLiteral("config/iris.properties"),
                    [](bool value) { return applyShaders(value); });
     applyDistantHorizons();
+    ensureVoiceChat();
     applyManagedOptions();
     deleteIfEmpty(offDir());
 }
