@@ -164,14 +164,19 @@ def build_configs_zip(instance: Path, target: Path, selected: set[str] | None = 
     print(f"configs.zip: {target.stat().st_size / 1048576:.1f} МБ", flush=True)
 
 
-def read_selection(path: Path) -> tuple[set[str], set[str], set[str], Path | None]:
+def read_selection(path: Path) -> tuple[set[str], set[str], set[str], Path | None, bool]:
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     files = {str(item) for item in data.get("files", []) if not is_secret(str(item))}
-    mods = data.get("mods", {})
+    mods = data.get("mods")
+    # "mods" is the author's decision about every pack mod: anything missing
+    # from "keep" is removed. A selection file written without that key must
+    # never be read as "remove every mod", so it leaves the pack mods alone.
+    has_mods = isinstance(mods, dict)
+    mods = mods if has_mods else {}
     keep = {str(item) for item in mods.get("keep", [])}
     add = {str(item) for item in mods.get("add", [])}
     instance = Path(data["instance"]) if data.get("instance") else None
-    return files, keep, add, instance
+    return files, keep, add, instance, has_mods
 
 
 def sync_selected_files(pack_root: Path, instance: Path, files: set[str]) -> None:
@@ -255,6 +260,10 @@ def upload_mods(pack_root: Path) -> None:
     sftp = paramiko.SFTPClient.from_transport(transport)
     try:
         mods = pack_root / "mods"
+        try:
+            sftp.stat("mods")
+        except OSError:
+            sftp.mkdir("mods")
         uploaded = 0
         for jar in sorted(mods.glob("*.jar")):
             remote = f"mods/{jar.name}"
@@ -292,8 +301,9 @@ def main() -> int:
     pack_root = Path(setting("PACKWIZ_DIR")).expanduser()
     files: set[str] | None = None
     chosen_instance: Path | None = None
+    has_mods = False
     if args.selection:
-        files, keep, add, chosen_instance = read_selection(args.selection)
+        files, keep, add, chosen_instance, has_mods = read_selection(args.selection)
 
     # The editor may run against the installed instance while INSTANCE_DIR in
     # .env points at the developer copy; the selection carries the real path.
@@ -304,7 +314,10 @@ def main() -> int:
         raise SystemExit(f"Инстанс не найден: {instance}")
 
     if args.selection:
-        apply_mod_selection(pack_root, instance, keep, add)
+        if has_mods:
+            apply_mod_selection(pack_root, instance, keep, add)
+        else:
+            print("В выборе нет списка модов: моды пака оставлены как есть.", flush=True)
         sync_selected_files(pack_root, instance, files)
     else:
         print("Выбор не передан: публикую все клиентские файлы, моды пака не меняю.", flush=True)

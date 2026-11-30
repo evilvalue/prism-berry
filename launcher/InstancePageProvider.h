@@ -42,7 +42,7 @@ class InstancePageProvider : protected QObject, public BasePageProvider {
         add(new berry::BerryPublishPage(inst), tr("Публикация"));
         add(new LogPage(inst), tr("Журнал"));
         add(new VersionPage(inst), tr("Версия"));
-        add(ManagedPackPage::createPage(inst), tr("Сборка (пак)"));
+        add(ManagedPackPage::createPage(inst), tr("Пак сборки"));
 
         // .pw.toml files are packwiz metadata, not mods. They never belong in
         // the instance mods folder: the loader and Prism's own mod installer
@@ -62,8 +62,8 @@ class InstancePageProvider : protected QObject, public BasePageProvider {
         add(new WorldListPage(inst, inst->worldList()), tr("Миры"));
         add(new ServersPage(inst), tr("Серверы"));
         add(new ScreenshotsPage(FS::PathCombine(inst->gameRoot(), "screenshots")), tr("Скриншоты"));
-        add(new InstanceSettingsPage(inst), tr("Настройки"));
-        add(new OtherLogsPage("logs", tr("Other Logs"), "Other-Logs", inst), tr("Другие логи"));
+        add(new InstanceSettingsPage(inst), tr("Настройки сборки"));
+        add(new OtherLogsPage("logs", tr("Other Logs"), "Other-Logs", inst), tr("Логи запусков"));
         return values;
     }
 

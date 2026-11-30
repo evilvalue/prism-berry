@@ -78,7 +78,7 @@ class Panel : public QWidget {
     void removeLegacyAutomodpack();
     QString developeDir() const;
     QString envValue(const QString& dir, const QString& key) const;
-    void pushInstance();
+    void openEditor();
     void openDevConsole();
     void refreshDiagnostics();
     void startSync();
@@ -155,7 +155,6 @@ class Panel : public QWidget {
     QLabel* m_toast = nullptr;
     QTimer* m_toastTimer = nullptr;
     QLabel* m_settingsStatus = nullptr;
-    QWidget* m_devCard = nullptr;
     QPushButton* m_devPush = nullptr;
     QLabel* m_devStatus = nullptr;
     QCheckBox* m_packs = nullptr;

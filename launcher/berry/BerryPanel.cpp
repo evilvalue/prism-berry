@@ -1655,6 +1655,9 @@ void Panel::capturePublish(const QString& dir)
     // The editor is Prism's own Edit Instance window: every page stays, and the
     // publish page is added on top of them.
     auto* window = new InstanceWindow(m_instance);
+    QCoreApplication::processEvents();
+    QApplication::processEvents();
+    window->grab().save(QDir(dir).filePath(QStringLiteral("edit-instance-default.png")));
     window->selectPage(QStringLiteral("berry_publish"));
     QCoreApplication::processEvents();
     QApplication::processEvents();
@@ -2352,35 +2355,44 @@ QWidget* Panel::buildSettings()
     actionsLayout->addWidget(m_settingsStatus);
     right->addWidget(actionsCard);
 
-    // Developer-only publishing. The card is hidden unless the signed token
-    // belongs to the owner's Telegram account (see refreshAuth()).
+    // The build editor: Prism's "Edit Instance" pages plus our publish page.
+    // It is a normal action for every player, so the card is always visible and
+    // the button says what it opens. Publishing stays owner-only inside the
+    // editor, where the page can explain why it is unavailable.
     auto* devCard = new Card(Card::Flat, content);
     auto* devLayout = new QVBoxLayout(devCard);
     devLayout->setContentsMargins(20, 18, 20, 18);
     devLayout->setSpacing(10);
-    devLayout->addWidget(sectionTitle(tr("Разработчику"), devCard));
-    auto* devHint = textLabel(tr("Открывает редактор сборки: та же страница, что «Изменить» в Prism, плюс выбор "
-                                 "файлов, предпросмотр изменений и публикация в пак и на сервер."),
+    devLayout->addWidget(sectionTitle(tr("Сборка"), devCard));
+    auto* devHint = textLabel(tr("Одно окно со всем содержимым сборки — как «Изменить» в Prism, только "
+                                 "по-русски: версия и загрузчик, моды, конфиги, ресурспаки, шейдеры, "
+                                 "миры, серверы и настройки. Публикация обновления — там же, на странице "
+                                 "«Публикация»."),
                               12, QFont::Normal, theme::Dim, devCard);
     devHint->setWordWrap(true);
     devLayout->addWidget(devHint);
-    auto* devRow = new QHBoxLayout();
-    devRow->setSpacing(8);
-    m_devPush = button(tr("Опубликовать обновление"), devCard, Button::Primary, theme::Icon::Download, true);
+    m_devPush = button(tr("Редактор сборки"), devCard, Button::Primary, theme::Icon::Sliders, true);
     m_devPush->setFixedHeight(36);
-    connect(m_devPush, &QPushButton::clicked, this, &Panel::pushInstance);
-    devRow->addWidget(m_devPush);
-    auto* devConsole = button(tr("Консоль"), devCard, Button::Ghost, theme::Icon::Folder, true);
-    devConsole->setFixedHeight(36);
+    m_devPush->setToolTip(tr("Открыть редактор сборки"));
+    connect(m_devPush, &QPushButton::clicked, this, &Panel::openEditor);
+    devLayout->addWidget(m_devPush, 0, Qt::AlignLeft);
+
+    devLayout->addWidget(divider(devCard));
+
+    // The packwiz console is its own tool, not a second button inside a
+    // developer menu: it runs commands in the pack checkout, not here.
+    auto* consoleHint = textLabel(tr("Консоль packwiz — отдельно от редактора: скачать мод, обновить пак "
+                                     "и посмотреть вывод команд в папке сборки."),
+                                  12, QFont::Normal, theme::Dim, devCard);
+    consoleHint->setWordWrap(true);
+    devLayout->addWidget(consoleHint);
+    auto* devConsole = button(tr("Открыть консоль"), devCard, Button::Secondary, theme::Icon::Folder, true);
+    devConsole->setFixedHeight(34);
     connect(devConsole, &QPushButton::clicked, this, &Panel::openDevConsole);
-    devRow->addWidget(devConsole);
-    devRow->addStretch(1);
-    devLayout->addLayout(devRow);
+    devLayout->addWidget(devConsole, 0, Qt::AlignLeft);
     m_devStatus = textLabel(QString(), 12, QFont::Normal, theme::Dim, devCard);
     m_devStatus->setWordWrap(true);
     devLayout->addWidget(m_devStatus);
-    devCard->setVisible(false);
-    m_devCard = devCard;
     right->addWidget(devCard);
 
     right->addStretch(1);
@@ -2639,12 +2651,6 @@ void Panel::refreshAuth()
     else if (state == TelegramAuth::TokenState::Broken)
         setStatusLabel(m_authStatus, tr("Файл токена повреждён — войди снова."), theme::Err);
 
-    if (m_devCard) {
-        static constexpr qint64 OwnerTelegramId = 932360263LL;
-        m_devCard->setVisible(state == TelegramAuth::TokenState::Ok &&
-                               m_auth->telegramId() == OwnerTelegramId);
-    }
-
     refreshLaunch();
 }
 
@@ -2771,50 +2777,33 @@ QString Panel::envValue(const QString& dir, const QString& key) const
     return QString();
 }
 
-void Panel::pushInstance()
+void Panel::openEditor()
 {
-    static constexpr qint64 OwnerTelegramId = 932360263LL;
-    if (!m_auth || m_auth->telegramId() != OwnerTelegramId)
-        return;
     if (!m_instance) {
         if (m_devStatus)
             m_devStatus->setText(tr("Сборка ещё не готова."));
         return;
     }
-    if (m_instance->isRunning()) {
-        if (m_devStatus)
-            m_devStatus->setText(tr("Закрой Minecraft перед публикацией."));
-        notice(tr("Закрой Minecraft: файлы сборки нельзя менять на ходу."));
-        return;
-    }
-
-    const QString dir = developeDir();
-    if (dir.isEmpty()) {
-        if (m_devStatus)
-            m_devStatus->setText(tr("Не найден develope/push.ps1 рядом с лаунчером."));
-        return;
-    }
-
-    const QString pack = envValue(dir, QStringLiteral("PACKWIZ_DIR"));
-    if (pack.isEmpty() || !QFileInfo::exists(QDir(pack).filePath(QStringLiteral("pack.toml")))) {
-        if (m_devStatus)
-            m_devStatus->setText(tr("В develope/.env не указан рабочий PACKWIZ_DIR."));
-        return;
-    }
+    if (m_instance->isRunning() && m_devStatus)
+        m_devStatus->setText(tr("Minecraft запущен: файлы, которые держит игра, не сохранятся."));
 
     // Full Edit Instance (version, modpack, mods, resource packs, worlds,
-    // servers, settings, logs) with the publishing page on top of it.
+    // servers, settings, logs) with the publishing page on top of it. The
+    // editor never depends on develope/: the publish page checks the pack
+    // checkout itself and explains what is missing on its own screen.
     auto* window = new InstanceWindow(m_instance);
     if (window->width() < 1000 || window->height() < 640)
         window->resize(1120, 760);
-    window->selectPage(QStringLiteral("berry_publish"));
 }
 
 void Panel::openDevConsole()
 {
     static constexpr qint64 OwnerTelegramId = 932360263LL;
-    if (!m_auth || m_auth->telegramId() != OwnerTelegramId)
+    if (!m_auth || m_auth->telegramId() != OwnerTelegramId) {
+        if (m_devStatus)
+            m_devStatus->setText(tr("Консоль открывается только с аккаунта владельца сборки."));
         return;
+    }
 
     const QString dir = developeDir();
     if (dir.isEmpty()) {

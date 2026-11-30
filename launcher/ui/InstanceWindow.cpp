@@ -47,6 +47,7 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollBar>
+#include <QStringList>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -72,6 +73,10 @@ QFrame#berryEditorHeader { background: #0B0E14; border: none; border-bottom: 1px
 QLabel#berryEditorKicker { color: #6C788A; background: transparent; letter-spacing: 1px; }
 QLabel#berryEditorTitle { color: #EEF2F9; background: transparent; }
 QLabel#berryEditorSub { color: #9BA7B9; background: transparent; }
+QLabel#berryEditorHint {
+  color: #9BA7B9; background: #0E1219;
+  padding: 9px 22px; border-bottom: 1px solid #1E2633;
+}
 QLabel#pageHeader { color: #EEF2F9; background: transparent; padding: 14px 18px 6px 20px; }
 QListView#pageList {
   background: #0E1219; border: none; border-right: 1px solid #1E2633;
@@ -150,16 +155,18 @@ InstanceWindow::InstanceWindow(MinecraftInstance* instance, QWidget* parent) : Q
 
     // Same identity as the launcher: BerryTrip icon, name in the title bar.
     setWindowIcon(berry::theme::appIcon());
-    setWindowTitle(tr("BerryTrip — редактор сборки: %1").arg(m_instance->name()));
+    setWindowTitle(tr("Редактор сборки — %1").arg(m_instance->name()));
     setMinimumSize(1000, 640);
 
-    // Add page container. The publish page opens first for the pack author;
-    // when this checkout has no develope/ folder it falls back to the log.
+    // Add page container. It opens on Version like Prism's "Edit Instance";
+    // publishing has its own page and its own button in the header.
     {
         auto provider = std::make_shared<InstancePageProvider>(m_instance);
-        m_container = new PageContainer(provider.get(), "berry_publish", this);
+        m_container = new PageContainer(provider.get(), "version", this);
         m_container->setParentContainer(this);
     }
+    BasePage* publishPage = m_container->getPage(QStringLiteral("berry_publish"));
+    const bool canPublish = publishPage && publishPage->shouldDisplay();
 
     auto* root = new QWidget(this);
     root->setObjectName(QStringLiteral("berryEditorRoot"));
@@ -199,7 +206,18 @@ InstanceWindow::InstanceWindow(MinecraftInstance* instance, QWidget* parent) : Q
         QString version;
         if (auto* profile = m_instance->getPackProfile())
             version = profile->getComponentVersion(QStringLiteral("net.minecraft"));
-        auto* subtitle = new QLabel(version.isEmpty() ? tr("Папка сборки") : tr("Minecraft %1").arg(version), header);
+        QStringList facts;
+        facts << (version.isEmpty() ? tr("Папка сборки") : tr("Minecraft %1").arg(version));
+        // The mod list is built lazily by its page, so count the folder: the
+        // header showed "модов: 0" on a pack with 188 mods.
+        const QDir game(m_instance->gameRoot());
+        const int mods = game.entryList({ QStringLiteral("*.jar"), QStringLiteral("*.zip"),
+                                          QStringLiteral("*.litemod") },
+                                        QDir::Files, QDir::Name)
+                             .size();
+        if (mods > 0)
+            facts << tr("модов: %1").arg(mods);
+        auto* subtitle = new QLabel(facts.join(QStringLiteral(" · ")), header);
         subtitle->setObjectName(QStringLiteral("berryEditorSub"));
         subtitle->setFont(berry::theme::ui(11));
         subtitle->setToolTip(QDir::toNativeSeparators(m_instance->gameRoot()));
@@ -209,7 +227,7 @@ InstanceWindow::InstanceWindow(MinecraftInstance* instance, QWidget* parent) : Q
 
         headerRow->addLayout(titles, 1);
 
-        if (auto* publish = m_container->getPage(QStringLiteral("berry_publish")); publish && publish->shouldDisplay()) {
+        if (canPublish) {
             auto* open = new QPushButton(tr("Публикация"), header);
             open->setObjectName(QStringLiteral("primary"));
             open->setIcon(berry::theme::icon(berry::theme::Icon::Download, berry::theme::OnAccent));
@@ -222,6 +240,21 @@ InstanceWindow::InstanceWindow(MinecraftInstance* instance, QWidget* parent) : Q
         }
 
         rootLayout->addWidget(header);
+    }
+
+    // One line of guidance: the editor mixes Prism's pages with ours, and the
+    // labels alone do not tell a player where the process starts and ends.
+    {
+        auto* hint = new QLabel(canPublish
+                                    ? tr("Слева — разделы сборки: версия, моды, конфиги, миры. «Публикация» "
+                                         "собирает обновление для игроков: отметь файлы, проверь изменения "
+                                         "и нажми «Опубликовать».")
+                                    : tr("Слева — разделы сборки: версия, моды, конфиги, ресурспаки, миры "
+                                         "и настройки. Изменения сохраняются кнопкой «Закрыть»."),
+                                root);
+        hint->setObjectName(QStringLiteral("berryEditorHint"));
+        hint->setWordWrap(true);
+        rootLayout->addWidget(hint);
     }
 
     rootLayout->addWidget(m_container, 1);
