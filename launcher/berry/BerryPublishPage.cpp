@@ -20,7 +20,6 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QCryptographicHash>
-#include <QDateTime>
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDir>
@@ -115,6 +114,40 @@ bool sameContent(const QString& left, const QString& right)
     if (!a.isFile() || !b.isFile() || a.size() != b.size())
         return false;
     return fileDigest(left) == fileDigest(right);
+}
+
+QJsonObject readJsonObject(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    return QJsonDocument::fromJson(file.readAll()).object();
+}
+
+/// Stable key for one instance inside .publish-state.json.
+QString instanceKey(const QString& gameRoot)
+{
+    if (gameRoot.isEmpty())
+        return QStringLiteral("default");
+    return QDir::fromNativeSeparators(QDir(gameRoot).absolutePath());
+}
+
+struct BackupEntry {
+    QString name;
+    QJsonObject meta;
+};
+
+/// Newest first; a folder without a readable manifest is not a backup.
+QVector<BackupEntry> readBackups(const QDir& dir)
+{
+    QVector<BackupEntry> entries;
+    const QStringList names = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed);
+    for (const QString& name : names) {
+        QJsonObject meta = readJsonObject(dir.filePath(name + QStringLiteral("/manifest.json")));
+        if (!meta.isEmpty())
+            entries.append(BackupEntry{ name, meta });
+    }
+    return entries;
 }
 
 QString envValue(const QString& dir, const QString& key)
@@ -237,18 +270,6 @@ QString BerryPublishPage::statePath() const
     return QDir(m_developeDir).filePath(QStringLiteral(".publish-state.json"));
 }
 
-namespace {
-
-/// Stable key for one instance inside .publish-state.json.
-QString instanceKey(const QString& gameRoot)
-{
-    if (gameRoot.isEmpty())
-        return QStringLiteral("default");
-    return QDir::fromNativeSeparators(QDir(gameRoot).absolutePath());
-}
-
-}  // namespace
-
 QString BerryPublishPage::backupsDir() const
 {
     if (m_developeDir.isEmpty())
@@ -261,27 +282,23 @@ void BerryPublishPage::loadState()
     m_categoryEnabled.clear();
     m_overrides.clear();
 
-    const QString path = statePath();
-    QFile file(path);
-    if (!path.isEmpty() && file.open(QIODevice::ReadOnly)) {
-        const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
-        // 0.9.7 kept one flat record for every instance. New files hold a block
-        // per instance, so publishing from another instance cannot inherit a
-        // tick meant for this one.
-        const QJsonObject instances = root.value(QStringLiteral("instances")).toObject();
-        const QJsonObject state = instances.isEmpty()
-                                      ? root
-                                      : instances.value(instanceKey(m_gameRoot)).toObject();
-        const QJsonObject categories = state.value(QStringLiteral("categories")).toObject();
-        for (int value = Mods; value <= ClientFiles; ++value) {
-            const QString key = stateKey(static_cast<Category>(value));
-            if (categories.contains(key))
-                m_categoryEnabled.insert(value, categories.value(key).toBool());
-        }
-        const QJsonObject files = state.value(QStringLiteral("files")).toObject();
-        for (auto it = files.begin(); it != files.end(); ++it)
-            m_overrides.insert(it.key(), it.value().toBool());
+    const QJsonObject root = readJsonObject(statePath());
+    // 0.9.7 kept one flat record for every instance. New files hold a block per
+    // instance, so publishing from another instance cannot inherit a tick meant
+    // for this one.
+    const QJsonObject instances = root.value(QStringLiteral("instances")).toObject();
+    const QJsonObject state = instances.isEmpty() ? root : instances.value(instanceKey(m_gameRoot)).toObject();
+
+    const QJsonObject categories = state.value(QStringLiteral("categories")).toObject();
+    for (int value = Mods; value <= ClientFiles; ++value) {
+        const QString key = stateKey(static_cast<Category>(value));
+        if (categories.contains(key))
+            m_categoryEnabled.insert(value, categories.value(key).toBool());
     }
+
+    const QJsonObject files = state.value(QStringLiteral("files")).toObject();
+    for (auto it = files.begin(); it != files.end(); ++it)
+        m_overrides.insert(it.key(), it.value().toBool());
 
     for (int value = Mods; value <= ClientFiles; ++value) {
         if (m_categoryEnabled.contains(value))
@@ -344,13 +361,7 @@ bool BerryPublishPage::saveState()
 
     // Keep the other instances' blocks: the author may publish from more than
     // one instance, and each has its own idea of what leaves it.
-    QJsonObject instances;
-    QFile existing(path);
-    if (existing.open(QIODevice::ReadOnly)) {
-        const QJsonObject old = QJsonDocument::fromJson(existing.readAll()).object();
-        instances = old.value(QStringLiteral("instances")).toObject();
-        existing.close();
-    }
+    QJsonObject instances = readJsonObject(path).value(QStringLiteral("instances")).toObject();
     instances.insert(instanceKey(m_gameRoot), block);
 
     QJsonObject root;
@@ -977,15 +988,12 @@ void BerryPublishPage::refreshSummary()
     int fromCurseforge = 0;
     int selectedLocal = 0;
     int removedMods = 0;
-    int selectedMods = 0;
     QHash<int, int> counts;
 
     for (const auto& item : m_items) {
         counts[static_cast<int>(item.category)]++;
         if (item.selected)
             ++selected;
-        if (item.category == Mods && item.selected && !item.locked)
-            ++selectedMods;
         if (item.category == Mods && item.selected) {
             if (item.source == QLatin1String("Modrinth"))
                 ++fromModrinth;
@@ -1000,7 +1008,7 @@ void BerryPublishPage::refreshSummary()
 
     // "No mods ticked" must never mean "delete every mod from the pack":
     // turning the mods switch off leaves the pack untouched instead.
-    const bool keepMods = selectedMods > 0;
+    const bool keepMods = anyModSelected();
     if (!keepMods)
         removedMods = 0;
 
@@ -1050,6 +1058,13 @@ void BerryPublishPage::refreshSummary()
     m_publish->setEnabled(selected > 0 && !blocked && !m_publishing && !m_developeDir.isEmpty());
     m_publish->setText(tr("Опубликовать (%1)").arg(selected));
     m_publish->setToolTip(tr("develope/push.ps1: обновит пак, архивы новой установки и сервер"));
+}
+
+bool BerryPublishPage::anyModSelected() const
+{
+    return std::any_of(m_items.cbegin(), m_items.cend(), [](const Item& item) {
+        return item.category == Mods && item.selected && !item.locked;
+    });
 }
 
 void BerryPublishPage::showDetails(QTreeWidgetItem* row)
@@ -1115,9 +1130,7 @@ void BerryPublishPage::buildPreview()
     const bool hasPack = !m_packRoot.isEmpty() && QFileInfo::exists(pack.filePath(QStringLiteral("pack.toml")));
     // Matches writeSelection(): without a single ticked mod the push leaves the
     // pack's mods untouched, so the preview must not promise removals.
-    const bool keepMods = std::any_of(m_items.cbegin(), m_items.cend(), [](const Item& item) {
-        return item.category == Mods && item.selected && !item.locked;
-    });
+    const bool keepMods = anyModSelected();
 
     for (auto& item : m_items) {
         item.change = Item::Change::Same;
@@ -1403,18 +1416,13 @@ void BerryPublishPage::openBackups()
     const QDir dir(root);
     auto fill = [&] {
         list->clear();
-        const QStringList names = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed);
-        for (const QString& name : names) {
-            QFile manifest(dir.filePath(name + QStringLiteral("/manifest.json")));
-            if (!manifest.open(QIODevice::ReadOnly))
-                continue;
-            const QJsonObject meta = QJsonDocument::fromJson(manifest.readAll()).object();
+        for (const BackupEntry& entry : readBackups(dir)) {
             auto* row = new QTreeWidgetItem(list);
-            row->setText(0, meta.value(QStringLiteral("time")).toString(name));
-            row->setText(1, QString::number(meta.value(QStringLiteral("files")).toInt()));
-            row->setText(2, humanSize(static_cast<qint64>(meta.value(QStringLiteral("bytes")).toDouble())));
-            row->setData(0, Qt::UserRole, name);
-            row->setToolTip(0, QDir::toNativeSeparators(dir.filePath(name)));
+            row->setText(0, entry.meta.value(QStringLiteral("time")).toString(entry.name));
+            row->setText(1, QString::number(entry.meta.value(QStringLiteral("files")).toInt()));
+            row->setText(2, humanSize(static_cast<qint64>(entry.meta.value(QStringLiteral("bytes")).toDouble())));
+            row->setData(0, Qt::UserRole, entry.name);
+            row->setToolTip(0, QDir::toNativeSeparators(dir.filePath(entry.name)));
         }
         const bool has = list->topLevelItemCount() > 0;
         empty->setVisible(!has);
@@ -1478,15 +1486,7 @@ void BerryPublishPage::updateBackupsButton()
     if (!m_backups)
         return;
     const QString root = backupsDir();
-    int count = 0;
-    if (!root.isEmpty()) {
-        const QDir dir(root);
-        const QStringList names = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
-        for (const QString& name : names) {
-            if (QFileInfo(dir.filePath(name + QStringLiteral("/instance"))).isDir())
-                ++count;
-        }
-    }
+    const int count = root.isEmpty() ? 0 : readBackups(QDir(root)).size();
     m_backups->setText(count > 0 ? tr("Бекапы (%1)").arg(count) : tr("Бекапы"));
 }
 
@@ -1498,56 +1498,12 @@ void BerryPublishPage::snapshotNow()
         setStatus(tr("Закрой Minecraft: снимок копирует файлы сборки."), theme::Warn);
         return;
     }
-    const QString script = QDir(m_developeDir).filePath(QStringLiteral("push.ps1"));
-    if (!QFileInfo::exists(script)) {
-        setStatus(tr("Не найден develope/push.ps1."), theme::Err);
-        return;
-    }
 
-    m_publishing = true;
-    m_publish->setEnabled(false);
-    if (m_tabs)
-        m_tabs->setCurrentIndex(0);
-    m_log->clear();
-    m_log->show();
-    appendLog(tr("Создаю снимок инстанса…\n"));
-    setStatus(tr("Создаю снимок инстанса…"), theme::Muted);
-
-    auto* process = new QProcess(this);
-    process->setWorkingDirectory(m_developeDir);
-    process->setProcessChannelMode(QProcess::MergedChannels);
-
-    connect(process, &QProcess::readyReadStandardOutput, this, [this, process] {
-        appendLog(QString::fromLocal8Bit(process->readAllStandardOutput()));
-    });
-    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
-        appendLog(process->errorString() + QLatin1Char('\n'));
-        if (error != QProcess::FailedToStart)
-            return;
-        m_publishing = false;
-        refreshSummary();
-        updateBackupsButton();
-        setStatus(tr("Не удалось запустить снимок: %1").arg(process->errorString()), theme::Err);
-    });
-    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, process](int code, QProcess::ExitStatus) {
-                m_publishing = false;
-                refreshSummary();
-                updateBackupsButton();
-                if (code == 0)
-                    setStatus(tr("Снимок готов — откатиться к нему можно в «Бекапах»."), theme::Ok);
-                else
-                    setStatus(tr("Снимок остановился с кодом %1 — смотри лог ниже.").arg(code), theme::Err);
-                process->deleteLater();
-            });
-
-    QStringList args{ QStringLiteral("-NoProfile"), QStringLiteral("-ExecutionPolicy"),
-                      QStringLiteral("Bypass"), QStringLiteral("-File"),
-                      QDir::toNativeSeparators(script), QStringLiteral("-Backup") };
-    if (!m_gameRoot.isEmpty())
-        args << QStringLiteral("-Instance")
-             << QDir::toNativeSeparators(QFileInfo(m_gameRoot).dir().absolutePath());
-    process->start(QStringLiteral("powershell.exe"), args);
+    QStringList args{ QStringLiteral("-Backup") };
+    args += instanceScriptArgs();
+    runScript(args, tr("Создаю снимок инстанса…"),
+              tr("Снимок готов — откатиться к нему можно в «Бекапах»."),
+              tr("Снимок остановился с кодом %1 — смотри лог ниже."), false);
 }
 
 void BerryPublishPage::restoreBackup(const QString& name)
@@ -1558,74 +1514,12 @@ void BerryPublishPage::restoreBackup(const QString& name)
         setStatus(tr("Закрой Minecraft: бекап нельзя развернуть на ходу."), theme::Warn);
         return;
     }
-    const QString script = QDir(m_developeDir).filePath(QStringLiteral("push.ps1"));
-    if (!QFileInfo::exists(script)) {
-        setStatus(tr("Не найден develope/push.ps1."), theme::Err);
-        return;
-    }
 
-    m_publishing = true;
-    m_publish->setEnabled(false);
-    if (m_all)
-        m_all->setEnabled(false);
-    if (m_none)
-        m_none->setEnabled(false);
-    if (m_tabs)
-        m_tabs->setCurrentIndex(0);
-    m_log->clear();
-    m_log->show();
-    appendLog(tr("Восстанавливаю бекап %1…\n").arg(name));
-    setStatus(tr("Восстанавливаю бекап %1…").arg(name), theme::Muted);
-
-    auto* process = new QProcess(this);
-    process->setWorkingDirectory(m_developeDir);
-    process->setProcessChannelMode(QProcess::MergedChannels);
-
-    connect(process, &QProcess::readyReadStandardOutput, this, [this, process] {
-        appendLog(QString::fromLocal8Bit(process->readAllStandardOutput()));
-    });
-    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
-        appendLog(process->errorString() + QLatin1Char('\n'));
-        if (error != QProcess::FailedToStart)
-            return;
-        m_publishing = false;
-        if (m_all)
-            m_all->setEnabled(true);
-        if (m_none)
-            m_none->setEnabled(true);
-        refreshSummary();
-        setStatus(tr("Не удалось запустить восстановление: %1").arg(process->errorString()), theme::Err);
-    });
-    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, process](int code, QProcess::ExitStatus) {
-                m_publishing = false;
-                if (m_all)
-                    m_all->setEnabled(true);
-                if (m_none)
-                    m_none->setEnabled(true);
-                if (code == 0) {
-                    setStatus(tr("Бекап развёрнут. Проверь сборку и публикуй заново."), theme::Ok);
-                    appendLog(tr("\nГотово.\n"));
-                    scan();
-                    populate();
-                    buildPreview();
-                } else {
-                    setStatus(tr("Восстановление остановилось с кодом %1 — смотри лог ниже.").arg(code),
-                              theme::Err);
-                }
-                refreshSummary();
-                process->deleteLater();
-            });
-
-    // .env's INSTANCE_DIR can point at another copy than the one this editor
-    // has open, so the restore is told exactly which instance to write into.
-    QStringList args{ QStringLiteral("-NoProfile"), QStringLiteral("-ExecutionPolicy"),
-                      QStringLiteral("Bypass"), QStringLiteral("-File"),
-                      QDir::toNativeSeparators(script), QStringLiteral("-Restore"), name };
-    if (!m_gameRoot.isEmpty())
-        args << QStringLiteral("-Instance")
-             << QDir::toNativeSeparators(QFileInfo(m_gameRoot).dir().absolutePath());
-    process->start(QStringLiteral("powershell.exe"), args);
+    QStringList args{ QStringLiteral("-Restore"), name };
+    args += instanceScriptArgs();
+    runScript(args, tr("Восстанавливаю бекап %1…").arg(name),
+              tr("Бекап развёрнут. Проверь сборку и публикуй заново."),
+              tr("Восстановление остановилось с кодом %1 — смотри лог ниже."), true);
 }
 
 void BerryPublishPage::publish()
@@ -1649,21 +1543,55 @@ void BerryPublishPage::publish()
         return;
     }
 
+    runScript({ QStringLiteral("-Selection"), QDir::toNativeSeparators(m_selectionPath) },
+              tr("Публикую… Это может занять пару минут."),
+              tr("Готово. Игроки получат обновление при следующем запуске."),
+              tr("Публикация остановилась с кодом %1 — смотри лог ниже."), true);
+}
+
+QStringList BerryPublishPage::instanceScriptArgs() const
+{
+    if (m_gameRoot.isEmpty())
+        return {};
+    return { QStringLiteral("-Instance"),
+             QDir::toNativeSeparators(QFileInfo(m_gameRoot).dir().absolutePath()) };
+}
+
+void BerryPublishPage::setBusy(bool busy)
+{
+    m_publishing = busy;
+    if (m_confirm)
+        m_confirm->setEnabled(!busy);
+    if (m_all)
+        m_all->setEnabled(!busy);
+    if (m_none)
+        m_none->setEnabled(!busy);
+
+    if (busy) {
+        if (m_publish)
+            m_publish->setEnabled(false);
+        return;
+    }
+    refreshSummary();
+    updateBackupsButton();
+}
+
+void BerryPublishPage::runScript(const QStringList& scriptArgs, const QString& startText,
+                                 const QString& successText, const QString& failureText, bool rescan)
+{
     const QString script = QDir(m_developeDir).filePath(QStringLiteral("push.ps1"));
     if (!QFileInfo::exists(script)) {
         setStatus(tr("Не найден develope/push.ps1."), theme::Err);
         return;
     }
 
-    m_publishing = true;
-    m_publish->setEnabled(false);
-    m_confirm->setEnabled(false);
-    m_all->setEnabled(false);
-    m_none->setEnabled(false);
+    setBusy(true);
+    if (m_tabs)
+        m_tabs->setCurrentIndex(0);
     m_log->clear();
     m_log->show();
-    appendLog(tr("Публикую…\n"));
-    setStatus(tr("Публикую… Это может занять пару минут."), theme::Muted);
+    appendLog(startText + QLatin1Char('\n'));
+    setStatus(startText, theme::Muted);
 
     auto* process = new QProcess(this);
     process->setWorkingDirectory(m_developeDir);
@@ -1674,43 +1602,34 @@ void BerryPublishPage::publish()
     });
     connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
         appendLog(process->errorString() + QLatin1Char('\n'));
-        // If powershell.exe cannot start, QProcess emits no finished() and the
-        // page stayed locked with every button disabled until the editor was
-        // reopened. Release it here in that one case.
+        // A FailedToStart never emits finished(), so the page is released here.
         if (error != QProcess::FailedToStart)
             return;
-        m_publishing = false;
-        m_confirm->setEnabled(true);
-        m_all->setEnabled(true);
-        m_none->setEnabled(true);
-        m_publish->setEnabled(true);
-        setStatus(tr("Не удалось запустить публикацию: %1").arg(process->errorString()), theme::Err);
+        setBusy(false);
+        setStatus(tr("Не удалось запустить скрипт: %1").arg(process->errorString()), theme::Err);
     });
     connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, process](int code, QProcess::ExitStatus) {
-                m_publishing = false;
-                m_confirm->setEnabled(true);
-                m_all->setEnabled(true);
-                m_none->setEnabled(true);
-                m_publish->setEnabled(true);
-
-                if (code == 0) {
-                    setStatus(tr("Готово. Игроки получат обновление при следующем запуске."), theme::Ok);
-                    appendLog(tr("\nГотово.\n"));
-                    // The pack moved; refresh the list and the diff.
+            [this, process, successText, failureText, rescan](int code, QProcess::ExitStatus) {
+                setBusy(false);
+                if (code != 0) {
+                    setStatus(failureText.arg(code), theme::Err);
+                    process->deleteLater();
+                    return;
+                }
+                setStatus(successText, theme::Ok);
+                appendLog(tr("\nГотово.\n"));
+                if (rescan) {
                     scan();
                     populate();
                     buildPreview();
-                    updateBackupsButton();
-                } else {
-                    setStatus(tr("Публикация остановилась с кодом %1 — смотри лог ниже.").arg(code), theme::Err);
                 }
                 process->deleteLater();
             });
 
-    const QStringList args{ QStringLiteral("-NoProfile"), QStringLiteral("-ExecutionPolicy"), QStringLiteral("Bypass"),
-                            QStringLiteral("-File"), QDir::toNativeSeparators(script), QStringLiteral("-Selection"),
-                            QDir::toNativeSeparators(m_selectionPath) };
+    QStringList args{ QStringLiteral("-NoProfile"), QStringLiteral("-ExecutionPolicy"),
+                      QStringLiteral("Bypass"), QStringLiteral("-File"),
+                      QDir::toNativeSeparators(script) };
+    args += scriptArgs;
     process->start(QStringLiteral("powershell.exe"), args);
 }
 

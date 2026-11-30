@@ -12,6 +12,7 @@
 #include <QColor>
 #include <QHash>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 #include <QWidget>
 
@@ -92,6 +93,7 @@ class BerryPublishPage : public QWidget, public BasePage {
         QString where;
     };
 
+    // --- what leaves the instance -------------------------------------
     void buildUi();
     QWidget* buildFilesPage();
     QWidget* buildPreviewPage();
@@ -105,12 +107,27 @@ class BerryPublishPage : public QWidget, public BasePage {
     void populate();
     void buildPreview();
     void refreshSummary();
+    bool anyModSelected() const;
     bool writeSelection();
     void publish();
+
+    // --- instance backups ---------------------------------------------
     void openBackups();
     void restoreBackup(const QString& name);
     void snapshotNow();
     void updateBackupsButton();
+
+    // --- develope/push.ps1 --------------------------------------------
+    /// Runs the publish script with `scriptArgs`, streams its output into the
+    /// log and reports `successText` / `failureText` (%1 = exit code) in the
+    /// status line. `rescan` refreshes the file list once it succeeds.
+    void runScript(const QStringList& scriptArgs, const QString& startText, const QString& successText,
+                   const QString& failureText, bool rescan);
+    /// -Instance <folder> so the script touches the instance this editor has
+    /// open instead of whatever INSTANCE_DIR in develope/.env points at.
+    QStringList instanceScriptArgs() const;
+    /// Locks the page while a script runs and unlocks it afterwards.
+    void setBusy(bool busy);
 
     /// Selection memory: the category switches and every file the author
     /// ticked or unticked are kept in develope/.publish-state.json, so the

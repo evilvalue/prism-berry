@@ -289,10 +289,12 @@ def upload_mods(pack_root: Path) -> None:
         transport.close()
 
 
+# --- instance backups ------------------------------------------------------
+
 BACKUP_ROOT = HERE / "backups"
 # A backup covers the build, not the whole game folder: worlds, logs,
 # screenshots, caches and the developer's checkout are not pack content and
-# would turn a snapshot into gigabytes. BACKUP_DIRS in .env extends the list.
+# would turn a snapshot into gigabytes. BACKUP_DIRS in .env replaces the list.
 BACKUP_DIRS = (
     "mods",
     "config",
@@ -317,7 +319,11 @@ def backup_keep() -> int:
 
 
 def instance_files(instance: Path):
-    """Yield (relative path, file) for everything a rollback needs."""
+    """Yield (relative path, file) for everything a rollback needs.
+
+    BACKUP_DIRS in .env decides which game folders count; the instance's own
+    files are always included.
+    """
     for name in ("instance.cfg", "mmc-pack.json", "README.txt", "icon.png"):
         path = instance / name
         if path.is_file():
@@ -524,10 +530,13 @@ def main() -> int:
     instance = chosen_instance or Path(setting("INSTANCE_DIR")).expanduser()
     if args.instance:
         instance = args.instance.expanduser()
+    # Backups only touch the instance, so they need neither the pack nor the
+    # rest of the publishing setup.
     if args.restore:
         return restore_backup(args.restore, instance)
     if args.backup:
-        return 0 if create_backup(instance, args.selection) else 1
+        return 0 if create_backup(instance, args.selection) is not None else 1
+
     if not (pack_root / "pack.toml").is_file():
         raise SystemExit(f"PACKWIZ_DIR не похож на пак: {pack_root}")
     if not (instance / "instance.cfg").is_file():
