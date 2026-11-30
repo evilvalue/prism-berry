@@ -68,12 +68,11 @@ class TelegramAuth : public QObject {
    private:
     void requestLink(const QString& nick);
     void requestStatus();
-    /// POSTs to the auth API over HTTPS and retries once without TLS when the
-    /// relay itself is unreachable, so a relay outage cannot lock players out.
-    /// stage 0 = pinned HTTPS, 1 = relay, 2 = bare HTTP. A dead stage falls
-    /// through to the next one, so a broken hop cannot lock players out.
+    /// POSTs to the auth API over pinned HTTPS only. There is deliberately no
+    /// plaintext or relay fallback: the one-time secret and the token must not
+    /// travel over a hop that someone on the path could read.
     void postAuth(const QString& path, const QJsonObject& body,
-                  const std::function<void(int, const QByteArray&, const QString&)>& done, int stage = 0);
+                  const std::function<void(int, const QByteArray&, const QString&)>& done);
     bool writeToken(const QString& nick, const QString& token);
     void clearPending();
     QString tokenFilePath() const;

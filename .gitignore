@@ -79,3 +79,6 @@ develope/.env
 develope/.publish-selection.json
 develope/.publish-state.json
 develope/backups/
+
+# Локально собранные артефакты релиза
+/BerryTrip-win64.zip
