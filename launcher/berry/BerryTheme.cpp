@@ -404,8 +404,9 @@ void applyApplication()
 {
     init();
     if (auto* app = qApp) {
-        if (QStyleFactory::create(QStringLiteral("Fusion")))
-            app->setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+        // Fusion is selected in main() before Application is constructed.
+        // Setting it here, after widgets exist, made Qt 6.8 wrap styles in a
+        // QStyleSheetStyle chain that crashed the mod download dialog.
         QPalette pal;
         pal.setColor(QPalette::Window, Window);
         pal.setColor(QPalette::WindowText, Text);

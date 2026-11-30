@@ -35,6 +35,7 @@
 
 #include <QPixmapCache>
 #include <iostream>
+#include <vector>
 
 #include "Application.h"
 
@@ -50,6 +51,19 @@ int main(int argc, char* argv[])
 #endif
 
     QPixmapCache::setCacheLimit(1024 * 20);
+
+#ifdef BERRY_SOLO
+    // Fusion must be in place before any widget exists. Switching the style at
+    // runtime (as the theme used to do) makes Qt 6.8 wrap styles in a
+    // QStyleSheetStyle chain whose polish() crashes while Prism reparents the
+    // mod download dialog's filter widget, closing the launcher.
+    std::vector<char*> berryArgv(argv, argv + argc);
+    berryArgv.push_back(const_cast<char*>("-style"));
+    berryArgv.push_back(const_cast<char*>("fusion"));
+    berryArgv.push_back(nullptr);
+    argc += 2;
+    argv = berryArgv.data();
+#endif
 
     // initialize Qt
     Application app(argc, argv);
