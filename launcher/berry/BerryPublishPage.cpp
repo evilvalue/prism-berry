@@ -43,6 +43,7 @@
 #include <QSaveFile>
 #include <QScrollBar>
 #include <QSet>
+#include <QSplitter>
 #include <QTabWidget>
 #include <QTextCursor>
 #include <QTreeWidget>
@@ -260,6 +261,8 @@ void BerryPublishPage::openedImpl()
     scan();
     populate();
     loadClients();
+    if (m_tabs)
+        m_tabs->setCurrentIndex(qBound(0, m_savedTab, m_tabs->count() - 1));
 }
 
 QString BerryPublishPage::stateKey(Category category)
@@ -327,6 +330,15 @@ void BerryPublishPage::loadState()
         // they are ticked once - that choice is remembered too.
         m_categoryEnabled.insert(value, static_cast<Category>(value) != ClientFiles);
     }
+
+    // The shape of the list itself: which folders were folded away, which
+    // section and which tab the author was looking at when he closed the window.
+    m_expandedFolded.clear();
+    const QJsonObject expanded = state.value(QStringLiteral("expanded")).toObject();
+    for (auto it = expanded.begin(); it != expanded.end(); ++it)
+        m_expandedFolded.insert(it.key(), it.value().toBool());
+    m_savedCategory = state.value(QStringLiteral("category")).toInt(-1);
+    m_savedTab = state.value(QStringLiteral("tab")).toInt(0);
 }
 
 bool BerryPublishPage::categoryEnabled(Category category) const
@@ -374,9 +386,16 @@ bool BerryPublishPage::saveState()
         files.insert(it.key(), it.value());
     }
 
+    QJsonObject expanded;
+    for (auto it = m_expandedFolded.cbegin(); it != m_expandedFolded.cend(); ++it)
+        expanded.insert(it.key(), it.value());
+
     QJsonObject block;
     block.insert(QStringLiteral("categories"), categories);
     block.insert(QStringLiteral("files"), files);
+    block.insert(QStringLiteral("expanded"), expanded);
+    block.insert(QStringLiteral("category"), m_savedCategory);
+    block.insert(QStringLiteral("tab"), m_savedTab);
 
     // Keep the other instances' blocks: the author may publish from more than
     // one instance, and each has its own idea of what leaves it.
@@ -485,6 +504,13 @@ void BerryPublishPage::buildUi()
     m_tabs->addTab(buildFilesPage(), tr("Файлы"));
     m_tabs->addTab(buildClientsPage(), tr("Клиентские"));
     m_tabs->addTab(buildPreviewPage(), tr("Предпросмотр"));
+    m_tabs->setCurrentIndex(qBound(0, m_savedTab, m_tabs->count() - 1));
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
+        if (m_populating)
+            return;
+        m_savedTab = index;
+        saveState();
+    });
     root->addWidget(m_tabs, 1);
 
     m_status = new QLabel(this);
@@ -531,8 +557,28 @@ void BerryPublishPage::buildUi()
     footer->addWidget(m_publish);
     root->addLayout(footer);
 
-    connect(m_category, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] { populate(); });
+    connect(m_category, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+        if (m_populating)
+            return;
+        m_savedCategory = index;
+        populate();
+    });
     connect(m_search, &QLineEdit::textChanged, this, [this] { populate(); });
+    // Folder headings keep their open/closed state across restarts and across
+    // repopulating the tree, so a search or a filter does not lose the author's
+    // place.
+    connect(m_tree, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem* row) {
+        if (m_populating || !row || row->parent())
+            return;
+        m_expandedFolded.insert(row->text(0), true);
+        saveState();
+    });
+    connect(m_tree, &QTreeWidget::itemCollapsed, this, [this](QTreeWidgetItem* row) {
+        if (m_populating || !row || row->parent())
+            return;
+        m_expandedFolded.insert(row->text(0), false);
+        saveState();
+    });
     connect(m_tree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* row, int column) {
         if (m_populating || column != 0 || !row)
             return;
@@ -600,6 +646,8 @@ QWidget* BerryPublishPage::buildFilesPage()
         m_category->addItem(label, static_cast<int>(category));
         m_category->setItemData(m_category->count() - 1, label, Qt::UserRole + 1);
     }
+    if (m_savedCategory >= 0 && m_savedCategory < m_category->count())
+        m_category->setCurrentIndex(m_savedCategory);
     searchRow->addWidget(m_category);
 
     m_search = new QLineEdit(page);
@@ -657,8 +705,8 @@ QWidget* BerryPublishPage::buildFilesPage()
     layout->addLayout(toolsRow);
 
     m_tree = new QTreeWidget(page);
-    m_tree->setColumnCount(4);
-    m_tree->setHeaderLabels({ tr("Файл"), tr("Источник"), tr("Размер / сторона"), tr("Путь") });
+    m_tree->setColumnCount(5);
+    m_tree->setHeaderLabels({ tr("Файл"), tr("Куда"), tr("Источник"), tr("Размер / сторона"), tr("Путь") });
     m_tree->setRootIsDecorated(true);
     m_tree->setUniformRowHeights(true);
     m_tree->setAlternatingRowColors(true);
@@ -668,27 +716,44 @@ QWidget* BerryPublishPage::buildFilesPage()
     // is looking at instead of living with fixed proportions.
     m_tree->header()->setSectionResizeMode(QHeaderView::Interactive);
     m_tree->header()->setStretchLastSection(true);
-    m_tree->header()->resizeSection(0, 320);
-    m_tree->header()->resizeSection(1, 170);
-    m_tree->header()->resizeSection(2, 190);
-    m_tree->setColumnWidth(3, 300);
-    layout->addWidget(m_tree, 1);
+    m_tree->header()->resizeSection(0, 300);
+    m_tree->header()->resizeSection(1, 150);
+    m_tree->header()->resizeSection(2, 140);
+    m_tree->header()->resizeSection(3, 110);
+    m_tree->setMinimumHeight(180);
 
-    m_details = new QLabel(page);
+    // The file list and the notes under it share one handle: the author drags
+    // it up when he needs more rows and down when a long hint matters.
+    auto* splitter = new QSplitter(Qt::Vertical, page);
+    splitter->setChildrenCollapsible(false);
+    splitter->addWidget(m_tree);
+
+    auto* bottom = new QWidget(splitter);
+    auto* bottomLayout = new QVBoxLayout(bottom);
+    bottomLayout->setContentsMargins(0, 6, 0, 0);
+    bottomLayout->setSpacing(6);
+
+    m_details = new QLabel(bottom);
     m_details->setWordWrap(true);
     m_details->setTextFormat(Qt::RichText);
-    m_details->setMinimumHeight(38);
+    m_details->setMinimumHeight(30);
     m_details->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
-    layout->addWidget(m_details);
+    bottomLayout->addWidget(m_details);
 
-    m_hint = new QLabel(page);
+    m_hint = new QLabel(bottom);
     m_hint->setWordWrap(true);
     m_hint->hide();
-    layout->addWidget(m_hint);
+    bottomLayout->addWidget(m_hint);
 
-    m_confirm = new QCheckBox(tr("Понимаю: снятые моды исчезнут у всех игроков"), page);
+    m_confirm = new QCheckBox(tr("Понимаю: снятые моды исчезнут у всех игроков"), bottom);
     m_confirm->hide();
-    layout->addWidget(m_confirm);
+    bottomLayout->addWidget(m_confirm);
+
+    splitter->addWidget(bottom);
+    splitter->setStretchFactor(0, 1);
+    splitter->setStretchFactor(1, 0);
+    splitter->setSizes({ 520, 110 });
+    layout->addWidget(splitter, 1);
 
     return page;
 }
@@ -1093,7 +1158,8 @@ void BerryPublishPage::scanMods()
             item.category = Mods;
             item.name = name.isEmpty() ? QFileInfo(filename).completeBaseName() : name;
             item.relPath = QStringLiteral("mods/") + meta;
-            item.source = side == QLatin1String("server") ? tr("Только сервер") : source;
+            item.side = side.isEmpty() ? QStringLiteral("both") : side;
+            item.source = source;
             item.meta = side == QLatin1String("client")   ? tr("клиент")
                         : side == QLatin1String("server") ? tr("не для клиента")
                                                           : tr("обе стороны");
@@ -1122,6 +1188,7 @@ void BerryPublishPage::scanMods()
             item.relPath = QStringLiteral("mods/") + jar;
             item.source = tr("В паке");
             item.meta = tr("локальный в паке");
+            item.side = QStringLiteral("both");
             item.size = QFileInfo(packMods.filePath(jar)).size();
             item.autoDownload = false;
             item.local = false;
@@ -1146,6 +1213,7 @@ void BerryPublishPage::scanMods()
         item.relPath = QStringLiteral("mods/") + jar;
         item.source = tr("Локальный");
         item.meta = tr("будет добавлен в пак");
+        item.side = QStringLiteral("both");
         item.size = QFileInfo(gameMods.filePath(jar)).size();
         item.autoDownload = false;
         item.local = true;
@@ -1314,11 +1382,13 @@ void BerryPublishPage::scanClientFiles()
 QString BerryPublishPage::groupKey(const Item& item) const
 {
     if (item.category == Mods) {
-        if (item.locked)
-            return tr("mods/ — только сервер");
         if (item.local)
             return tr("mods/ — твои локальные");
-        return QStringLiteral("mods/");
+        if (item.locked || item.side == QLatin1String("server"))
+            return tr("mods/ — только сервер");
+        if (item.side == QLatin1String("client"))
+            return tr("mods/ — только клиент");
+        return tr("mods/ — клиент и сервер");
     }
     if (item.category == ClientFiles)
         return tr("корень игры");
@@ -1399,31 +1469,52 @@ void BerryPublishPage::populate()
             groups.insert(key, group);
         }
 
+        // Where the file actually ends up: the server, the game client, or both.
+        QString destination = tr("Клиент");
+        if (item.category == Mods) {
+            if (item.locked || item.side == QLatin1String("server"))
+                destination = tr("Только сервер");
+            else if (item.side == QLatin1String("client"))
+                destination = tr("Только клиент");
+            else if (item.autoDownload)
+                destination = tr("Клиент (скачает сам)");
+            else
+                destination = tr("Клиент + сервер");
+        }
+
         auto* row = new QTreeWidgetItem(group);
         row->setText(0, item.name);
-        row->setText(1, item.source);
-        row->setText(2, item.meta);
-        row->setText(3, item.relPath);
+        row->setText(1, destination);
+        row->setText(2, item.source);
+        row->setText(3, item.meta);
+        row->setText(4, item.relPath);
         row->setData(0, Qt::UserRole, i);
-        for (int column = 0; column < 4; ++column)
+        for (int column = 0; column < 5; ++column)
             row->setToolTip(column, item.relPath);
+
+        if (destination == QLatin1String("Только сервер"))
+            row->setForeground(1, theme::Warn);
+        else if (destination == QLatin1String("Только клиент") || destination == QLatin1String("Клиент (скачает сам)"))
+            row->setForeground(1, theme::Ok);
+        else
+            row->setForeground(1, theme::Muted);
 
         if (item.locked) {
             row->setFlags((row->flags() | Qt::ItemIsUserCheckable) & ~Qt::ItemIsEnabled);
             row->setCheckState(0, Qt::Checked);
-            row->setForeground(1, theme::Dim);
-            row->setForeground(3, theme::Dim);
+            row->setForeground(2, theme::Dim);
+            row->setForeground(4, theme::Dim);
         } else {
             row->setFlags(row->flags() | Qt::ItemIsUserCheckable);
             row->setCheckState(0, item.selected ? Qt::Checked : Qt::Unchecked);
             if (item.local)
-                row->setForeground(1, theme::Warn);
+                row->setForeground(2, theme::Warn);
             else if (item.source == QLatin1String("Modrinth"))
-                row->setForeground(1, theme::Ok);
+                row->setForeground(2, theme::Ok);
             else if (item.source == QLatin1String("CurseForge"))
-                row->setForeground(1, theme::Warn);
+                row->setForeground(2, theme::Warn);
             else
-                row->setForeground(1, theme::Muted);
+                row->setForeground(2, theme::Muted);
         }
     }
 
@@ -1438,7 +1529,7 @@ void BerryPublishPage::populate()
                 ++chosen;
         group->setText(0, QStringLiteral("%1   %2 из %3").arg(it.key()).arg(chosen).arg(total));
         group->setCheckState(0, chosen == 0 ? Qt::Unchecked : chosen == total ? Qt::Checked : Qt::PartiallyChecked);
-        group->setExpanded(true);
+        group->setExpanded(m_expandedFolded.value(it.key(), true));
     }
 
     m_populating = false;
@@ -1492,6 +1583,8 @@ void BerryPublishPage::refreshSummary()
     int fromCurseforge = 0;
     int selectedLocal = 0;
     int removedMods = 0;
+    int toServer = 0;
+    int clientOnly = 0;
     QHash<int, int> counts;
 
     for (const auto& item : m_items) {
@@ -1508,6 +1601,17 @@ void BerryPublishPage::refreshSummary()
             ++selectedLocal;
         if (item.category == Mods && !item.selected && !item.local && !item.locked)
             ++removedMods;
+        if (item.selected) {
+            const bool serverOnly = item.category == Mods && (item.locked || item.side == QLatin1String("server"));
+            const bool reachesClient = item.category != Mods
+                                       || item.side == QLatin1String("client")
+                                       || item.autoDownload;
+            if (serverOnly)
+                continue;
+            if (reachesClient)
+                ++clientOnly;
+            ++toServer;
+        }
     }
 
     // "No mods ticked" must never mean "delete every mod from the pack":
@@ -1525,9 +1629,11 @@ void BerryPublishPage::refreshSummary()
         }
     }
 
-    m_count->setText(tr("Выбрано %1 из %2 · Modrinth: %3 · CurseForge: %4 · локальные: %5")
+    m_count->setText(tr("Выбрано %1 из %2 · клиентам: %3 · серверу: %4 · Modrinth: %5 · CurseForge: %6 · локальные: %7")
                          .arg(selected)
                          .arg(m_items.size())
+                         .arg(clientOnly)
+                         .arg(toServer)
                          .arg(fromModrinth)
                          .arg(fromCurseforge)
                          .arg(selectedLocal));

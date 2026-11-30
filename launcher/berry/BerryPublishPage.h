@@ -95,6 +95,10 @@ class BerryPublishPage : public QWidget, public BasePage {
         bool locked = false;
         Change change = Change::Same;
         QString where;
+        /// Packwiz "side": both / client / server. Drives the "Куда" column and
+        /// the folder grouping, so a server-only mod is never mistaken for a
+        /// client download.
+        QString side = QStringLiteral("both");
     };
 
     // --- what leaves the instance -------------------------------------
@@ -182,6 +186,11 @@ class BerryPublishPage : public QWidget, public BasePage {
     QVector<Item> m_items;
     QHash<int, bool> m_categoryEnabled;
     QHash<QString, bool> m_overrides;
+    /// Folders the author expanded or collapsed, and the view he left behind.
+    /// Both survive a restart, like the ticks themselves.
+    QHash<QString, bool> m_expandedFolded;
+    int m_savedCategory = -1;
+    int m_savedTab = 0;
     QHash<int, QCheckBox*> m_categoryChecks;
     bool m_publishing = false;
 
