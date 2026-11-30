@@ -281,16 +281,21 @@ void rawPinnedPost(const QString& path, const QByteArray& payload,
 {
     const QByteArray expected = pinnedDerBytes();
     QByteArray expectedSha = Config::pinnedSha256().trimmed().toLower();
-    if (expectedSha.size() != 64)
-        expectedSha.clear();
-    if (expected.isEmpty() && expectedSha.isEmpty()) {
+    if (expectedSha.size() != 64) {
+        // Second copy, right where it is used: even if the certificate constant
+        // is unreadable on this build, the login still has a digest to pin.
+        static constexpr char PinnedShaFallback[] =
+            "e2b3a65dd2c710d3473efce739584fe5a7c442f7ee22cc76f94cf8e24436bbe2";
+        expectedSha = QByteArray(PinnedShaFallback).toLower();
+    }
+    // The digest is the pin now; the PEM is only a fallback. A short or
+    // unreadable PEM no longer blocks the login (it used to say "PEM 7 Б").
+    if (expectedSha.isEmpty()) {
         qWarning() << "berryauth: no pin at all" << "pem:" << Config::pinnedCertificate().size()
-                   << "der:" << expected.size() << "sha:" << expectedSha.size();
+                   << "der:" << expected.size();
         done(0, QByteArray(),
-             TelegramAuth::tr("встроенный сертификат сервера входа повреждён (PEM %1 Б, DER %2 Б). "
-                              "Переустанови лаунчер из установщика.")
-                 .arg(Config::pinnedCertificate().size())
-                 .arg(expected.size()));
+             TelegramAuth::tr("Не удалось проверить сертификат сервера входа. "
+                              "Переустанови лаунчер из установщика."));
         return;
     }
 

@@ -110,12 +110,15 @@ QString Config::authApiTls()
 
 QByteArray Config::pinnedCertificate()
 {
-    return QByteArray::fromRawData(AuthApiPinnedPem, static_cast<int>(sizeof(AuthApiPinnedPem) - 1));
+    // QByteArray(const char*) measures with strlen. sizeof() is wrong here: on
+    // some builds the constant arrives as a pointer, sizeof gives 8 and the
+    // certificate reads as 7 bytes ("PEM 7 B"), which blocked the login.
+    return QByteArray(AuthApiPinnedPem);
 }
 
 QByteArray Config::pinnedSha256()
 {
-    return QByteArray::fromRawData(AuthApiPinnedSha256, static_cast<int>(sizeof(AuthApiPinnedSha256) - 1));
+    return QByteArray(AuthApiPinnedSha256);
 }
 
 namespace {
