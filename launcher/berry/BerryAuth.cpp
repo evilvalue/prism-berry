@@ -21,8 +21,10 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QDebug>
 #include <QSslCertificate>
 #include <QSslConfiguration>
+#include <QSslSocket>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -154,6 +156,50 @@ void TelegramAuth::start(const QString& nick)
     requestLink(clean);
 }
 
+namespace {
+/// The pinned, self-signed certificate, built from the DER body ourselves.
+///
+/// Qt's Schannel backend does not always parse PEM (and a build without the
+/// tls/ plugins cannot parse anything), which used to surface as "в сборке нет
+/// сертификата сервера входа" on machines where the launcher itself was fine.
+/// DER goes through every backend, PEM stays as the last resort.
+QSslCertificate pinnedCertificate()
+{
+    static const QSslCertificate cached = [] {
+        const QByteArray pem = Config::pinnedCertificate();
+        const QByteArray beginMarker = QByteArrayLiteral("-----BEGIN CERTIFICATE-----");
+        const QByteArray endMarker = QByteArrayLiteral("-----END CERTIFICATE-----");
+        const int begin = pem.indexOf(beginMarker);
+        const int end = pem.indexOf(endMarker);
+        if (begin >= 0 && end > begin) {
+            QByteArray base64 = pem.mid(begin + beginMarker.size(), end - begin - beginMarker.size());
+            base64.replace("\r", "").replace("\n", "").replace(" ", "");
+            const QSslCertificate fromDer(QByteArray::fromBase64(base64), QSsl::Der);
+            if (!fromDer.isNull())
+                return fromDer;
+        }
+        return QSslCertificate(pem, QSsl::Pem);
+    }();
+    return cached;
+}
+
+/// A TLS failure reads like a network error otherwise, and the two most common
+/// causes here are a wrong system clock and a launcher copied out of the zip.
+QString tlsHintFor(const QString& netError)
+{
+    const bool tls = netError.contains(QLatin1String("SSL"), Qt::CaseInsensitive)
+                     || netError.contains(QLatin1String("TLS"), Qt::CaseInsensitive)
+                     || netError.contains(QLatin1String("certificate"), Qt::CaseInsensitive)
+                     || netError.contains(QLatin1String("handshake"), Qt::CaseInsensitive)
+                     || netError.contains(QLatin1String("сертификат"), Qt::CaseInsensitive);
+    if (!tls)
+        return {};
+    return TelegramAuth::tr(" Проверь дату и время на компьютере: сертификат сервера действует с 28.11.2026 по "
+                            "25.11.2036, и при сбитых часах проверка не проходит. Если время верное — переустанови "
+                            "лаунчер, не запускай его из архива.");
+}
+}  // namespace
+
 void TelegramAuth::postAuth(const QString& path, const QJsonObject& body,
                             const std::function<void(int, const QByteArray&, const QString&)>& done)
 {
@@ -161,9 +207,16 @@ void TelegramAuth::postAuth(const QString& path, const QJsonObject& body,
     // relay or plaintext fallback: a downgrade is exactly how someone on the
     // path could read the one-time secret and receive the nick's token. If the
     // handshake fails, the login fails loudly instead.
-    const QSslCertificate pinned(Config::pinnedCertificate(), QSsl::Pem);
+    const QSslCertificate pinned = pinnedCertificate();
     if (pinned.isNull()) {
-        done(0, QByteArray(), tr("в сборке нет сертификата сервера входа"));
+        const QString detail = QSslSocket::supportsSsl()
+                                   ? tr("Qt не смог разобрать встроенный сертификат")
+                                   : tr("рядом с лаунчером нет папки tls с модулем Qt (qschannelbackend.dll)");
+        qWarning() << "berryauth: pinned certificate unavailable:" << detail
+                   << "backend:" << QSslSocket::activeBackend() << "supportsSsl:" << QSslSocket::supportsSsl();
+        done(0, QByteArray(), tr("Нет сертификата сервера входа: %1.").arg(detail)
+                                  + QLatin1Char(' ')
+                                  + tr("Переустанови лаунчер BerryTrip и запускай его из установленной папки."));
         return;
     }
 
@@ -197,7 +250,7 @@ void TelegramAuth::requestLink(const QString& nick)
         m_busy = false;
 
         if (!netError.isEmpty() && code == 0) {
-            emit message(tr("Сервер входа недоступен: %1").arg(netError), true);
+            emit message(tr("Сервер входа недоступен: %1").arg(netError) + tlsHintFor(netError), true);
             return;
         }
 
@@ -261,12 +314,17 @@ void TelegramAuth::poll()
 
     const QJsonObject payload{ { "id", m_pendingId }, { "secret", m_pendingSecret } };
     postAuth(QStringLiteral("/auth/status"), payload,
-             [this](int code, const QByteArray& data, const QString&) {
+             [this](int code, const QByteArray& data, const QString& netError) {
         m_busy = false;
 
-        // A blink of the network must not kill a still valid link.
-        if (code == 0)
+        // A blink of the network must not kill a still valid link, but a
+        // refused certificate must be said out loud: silence reads as "nothing
+        // happens" and the player never learns why.
+        if (code == 0) {
+            if (!tlsHintFor(netError).isEmpty())
+                emit message(tr("Сервер входа недоступен: %1").arg(netError) + tlsHintFor(netError), true);
             return;
+        }
 
         const auto json = QJsonDocument::fromJson(data).object();
         const QString nick = json.value(QStringLiteral("nick")).toString();
