@@ -237,6 +237,18 @@ QString BerryPublishPage::statePath() const
     return QDir(m_developeDir).filePath(QStringLiteral(".publish-state.json"));
 }
 
+namespace {
+
+/// Stable key for one instance inside .publish-state.json.
+QString instanceKey(const QString& gameRoot)
+{
+    if (gameRoot.isEmpty())
+        return QStringLiteral("default");
+    return QDir::fromNativeSeparators(QDir(gameRoot).absolutePath());
+}
+
+}  // namespace
+
 QString BerryPublishPage::backupsDir() const
 {
     if (m_developeDir.isEmpty())
@@ -253,13 +265,20 @@ void BerryPublishPage::loadState()
     QFile file(path);
     if (!path.isEmpty() && file.open(QIODevice::ReadOnly)) {
         const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
-        const QJsonObject categories = root.value(QStringLiteral("categories")).toObject();
+        // 0.9.7 kept one flat record for every instance. New files hold a block
+        // per instance, so publishing from another instance cannot inherit a
+        // tick meant for this one.
+        const QJsonObject instances = root.value(QStringLiteral("instances")).toObject();
+        const QJsonObject state = instances.isEmpty()
+                                      ? root
+                                      : instances.value(instanceKey(m_gameRoot)).toObject();
+        const QJsonObject categories = state.value(QStringLiteral("categories")).toObject();
         for (int value = Mods; value <= ClientFiles; ++value) {
             const QString key = stateKey(static_cast<Category>(value));
             if (categories.contains(key))
                 m_categoryEnabled.insert(value, categories.value(key).toBool());
         }
-        const QJsonObject files = root.value(QStringLiteral("files")).toObject();
+        const QJsonObject files = state.value(QStringLiteral("files")).toObject();
         for (auto it = files.begin(); it != files.end(); ++it)
             m_overrides.insert(it.key(), it.value().toBool());
     }
@@ -319,10 +338,24 @@ bool BerryPublishPage::saveState()
         files.insert(it.key(), it.value());
     }
 
+    QJsonObject block;
+    block.insert(QStringLiteral("categories"), categories);
+    block.insert(QStringLiteral("files"), files);
+
+    // Keep the other instances' blocks: the author may publish from more than
+    // one instance, and each has its own idea of what leaves it.
+    QJsonObject instances;
+    QFile existing(path);
+    if (existing.open(QIODevice::ReadOnly)) {
+        const QJsonObject old = QJsonDocument::fromJson(existing.readAll()).object();
+        instances = old.value(QStringLiteral("instances")).toObject();
+        existing.close();
+    }
+    instances.insert(instanceKey(m_gameRoot), block);
+
     QJsonObject root;
-    root.insert(QStringLiteral("version"), 1);
-    root.insert(QStringLiteral("categories"), categories);
-    root.insert(QStringLiteral("files"), files);
+    root.insert(QStringLiteral("version"), 2);
+    root.insert(QStringLiteral("instances"), instances);
 
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly))
@@ -1472,9 +1505,14 @@ void BerryPublishPage::restoreBackup(const QString& name)
                 process->deleteLater();
             });
 
-    const QStringList args{ QStringLiteral("-NoProfile"), QStringLiteral("-ExecutionPolicy"),
-                            QStringLiteral("Bypass"), QStringLiteral("-File"),
-                            QDir::toNativeSeparators(script), QStringLiteral("-Restore"), name };
+    // .env's INSTANCE_DIR can point at another copy than the one this editor
+    // has open, so the restore is told exactly which instance to write into.
+    QStringList args{ QStringLiteral("-NoProfile"), QStringLiteral("-ExecutionPolicy"),
+                      QStringLiteral("Bypass"), QStringLiteral("-File"),
+                      QDir::toNativeSeparators(script), QStringLiteral("-Restore"), name };
+    if (!m_gameRoot.isEmpty())
+        args << QStringLiteral("-Instance")
+             << QDir::toNativeSeparators(QFileInfo(m_gameRoot).dir().absolutePath());
     process->start(QStringLiteral("powershell.exe"), args);
 }
 

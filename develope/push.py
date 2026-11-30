@@ -17,6 +17,13 @@ Selected configs, resourcepacks, shaderpacks, emotes and client files are also
 copied into the pack: instance.zip/configs.zip only cover fresh installs, while
 existing players get updates through the pack index.
 
+Before anything is written the instance is snapshotted into develope/backups/:
+mods, configs, packs, emotes and the instance files. Unchanged files are
+shared with the previous snapshot by hard link, so a backup costs seconds and
+only the size of what changed. --list-backups shows the snapshots and
+--restore NAME (or push.ps1 -Restore NAME) rolls the instance back; the backup
+dialog of the publish editor drives the same two commands.
+
 Secrets live in develope/.env next to this file and are never printed.
 """
 from __future__ import annotations
@@ -282,19 +289,23 @@ def upload_mods(pack_root: Path) -> None:
 
 
 BACKUP_ROOT = HERE / "backups"
-# Big folders that change on every launch or only hold diagnostics. Rolling
-# them back would overwrite logs someone asked to read and would make every
-# backup grow by the size of the instance's caches.
-BACKUP_SKIP = {
-    "logs",
-    "crash-reports",
-    "screenshots",
-    "journeymap",
-    ".cache",
-    "dynamic-resource-pack-cache",
-    "downloads",
-    "temp",
-}
+# A backup covers the build, not the whole game folder: worlds, logs,
+# screenshots, caches and the developer's checkout are not pack content and
+# would turn a snapshot into gigabytes. BACKUP_DIRS in .env extends the list.
+BACKUP_DIRS = (
+    "mods",
+    "config",
+    "defaultconfigs",
+    "resourcepacks",
+    "shaderpacks",
+    "emotes",
+    "kubejs",
+    "scripts",
+    "patchouli_books",
+    "openloader",
+    "local",
+)
+BACKUP_FILES = ("options.txt", "servers.dat", "packwiz-installer-bootstrap.jar")
 
 
 def backup_keep() -> int:
@@ -314,17 +325,26 @@ def instance_files(instance: Path):
     mc = instance / "minecraft"
     if not mc.is_dir():
         return
-    for item in sorted(mc.rglob("*")):
-        if not item.is_file():
+
+    configured = [part.strip() for part in setting("BACKUP_DIRS", "").split(",") if part.strip()]
+    for folder in configured or BACKUP_DIRS:
+        root = mc / folder
+        if not root.is_dir():
             continue
-        rel = Path("minecraft") / item.relative_to(mc)
-        if hidden(item.relative_to(mc)) or is_secret(rel):
-            continue
-        if len(rel.parts) > 1 and rel.parts[1] in BACKUP_SKIP:
-            continue
-        if item.suffix.lower() in (".log", ".tmp"):
-            continue
-        yield rel, item
+        for item in sorted(root.rglob("*")):
+            if not item.is_file():
+                continue
+            rel = Path("minecraft") / item.relative_to(mc)
+            if hidden(item.relative_to(mc)) or is_secret(rel):
+                continue
+            if item.suffix.lower() in (".log", ".tmp"):
+                continue
+            yield rel, item
+
+    for name in BACKUP_FILES:
+        path = mc / name
+        if path.is_file() and not is_secret(name):
+            yield Path("minecraft") / name, path
 
 
 def backup_dirs() -> list[Path]:
@@ -365,6 +385,15 @@ def create_backup(instance: Path, selection: Path | None) -> Path | None:
         target = BACKUP_ROOT / f"{stamp}-{suffix}"
         suffix += 1
     previous = latest_backup()
+    # Hard links may only be borrowed from a snapshot of the same instance:
+    # another instance can hold a file with the same name, size and mtime.
+    reuse = False
+    if previous is not None:
+        try:
+            prev = json.loads((previous / "manifest.json").read_text(encoding="utf-8-sig"))
+            reuse = Path(prev.get("instance", "")).resolve() == instance.resolve()
+        except (OSError, ValueError):
+            reuse = False
     target.mkdir()
 
     files = 0
@@ -374,7 +403,7 @@ def create_backup(instance: Path, selection: Path | None) -> Path | None:
         dest.parent.mkdir(parents=True, exist_ok=True)
         stat = source.stat()
         linked = False
-        if previous is not None:
+        if reuse and previous is not None:
             old = previous / "instance" / rel
             try:
                 old_stat = old.stat()
@@ -467,6 +496,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Publish the BerryTrip instance")
     parser.add_argument("--selection", type=Path, help="JSON written by the publish editor")
     parser.add_argument("--restore", metavar="NAME", help="Restore the instance from a backup")
+    parser.add_argument("--instance", type=Path, help="Instance folder to restore into")
     parser.add_argument("--list-backups", action="store_true", help="List instance backups")
     args = parser.parse_args()
 
@@ -483,6 +513,8 @@ def main() -> int:
     # The editor may run against the installed instance while INSTANCE_DIR in
     # .env points at the developer copy; the selection carries the real path.
     instance = chosen_instance or Path(setting("INSTANCE_DIR")).expanduser()
+    if args.instance:
+        instance = args.instance.expanduser()
     if args.restore:
         return restore_backup(args.restore, instance)
     if not (pack_root / "pack.toml").is_file():
