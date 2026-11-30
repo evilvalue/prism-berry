@@ -1,5 +1,7 @@
 param(
     [string] $Selection = "",
+    [string] $Restore = "",
+    [switch] $ListBackups,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]] $Rest
 )
@@ -16,6 +18,12 @@ if (-not $python) {
 $extra = @()
 if ($Selection) {
     $extra += @("--selection", $Selection)
+}
+if ($Restore) {
+    $extra += @("--restore", $Restore)
+}
+if ($ListBackups) {
+    $extra += "--list-backups"
 }
 & $python (Join-Path $here "push.py") @extra @Rest
 exit $LASTEXITCODE

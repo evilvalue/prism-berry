@@ -20,7 +20,9 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDesktopServices>
+#include <QDialog>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -33,6 +35,7 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
@@ -164,6 +167,8 @@ BerryPublishPage::BerryPublishPage(MinecraftInstance* instance, QWidget* parent)
     if (m_packRoot.isEmpty() && !m_gameRoot.isEmpty())
         m_packRoot = QDir(m_gameRoot).filePath(QStringLiteral("packwiz"));
 
+    loadState();
+
     // The editor window is shared with Prism's console and restores whatever
     // size it had; give the publish page enough room for its table.
     setMinimumSize(900, 520);
@@ -198,17 +203,147 @@ void BerryPublishPage::openedImpl()
         return;
 
     // The developer may have added or removed files on the other pages of this
-    // window, so rescan and keep whatever was ticked before.
-    QHash<QString, bool> previous;
-    for (const auto& item : m_items)
-        previous.insert(item.relPath, item.selected);
-
+    // window, so rescan. The ticks themselves live in .publish-state.json and
+    // survive both this rescan and a launcher restart.
+    loadState();
     scan();
-    for (auto& item : m_items) {
-        if (previous.contains(item.relPath))
-            item.selected = previous.value(item.relPath);
-    }
     populate();
+}
+
+QString BerryPublishPage::stateKey(Category category)
+{
+    switch (category) {
+        case Mods:
+            return QStringLiteral("mods");
+        case ResourcePacks:
+            return QStringLiteral("resourcepacks");
+        case Shaders:
+            return QStringLiteral("shaders");
+        case Configs:
+            return QStringLiteral("configs");
+        case Emotes:
+            return QStringLiteral("emotes");
+        case ClientFiles:
+            return QStringLiteral("clientfiles");
+        default:
+            return QStringLiteral("all");
+    }
+}
+
+QString BerryPublishPage::statePath() const
+{
+    if (m_developeDir.isEmpty())
+        return QString();
+    return QDir(m_developeDir).filePath(QStringLiteral(".publish-state.json"));
+}
+
+QString BerryPublishPage::backupsDir() const
+{
+    if (m_developeDir.isEmpty())
+        return QString();
+    return QDir(m_developeDir).filePath(QStringLiteral("backups"));
+}
+
+void BerryPublishPage::loadState()
+{
+    m_categoryEnabled.clear();
+    m_overrides.clear();
+
+    const QString path = statePath();
+    QFile file(path);
+    if (!path.isEmpty() && file.open(QIODevice::ReadOnly)) {
+        const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+        const QJsonObject categories = root.value(QStringLiteral("categories")).toObject();
+        for (int value = Mods; value <= ClientFiles; ++value) {
+            const QString key = stateKey(static_cast<Category>(value));
+            if (categories.contains(key))
+                m_categoryEnabled.insert(value, categories.value(key).toBool());
+        }
+        const QJsonObject files = root.value(QStringLiteral("files")).toObject();
+        for (auto it = files.begin(); it != files.end(); ++it)
+            m_overrides.insert(it.key(), it.value().toBool());
+    }
+
+    for (int value = Mods; value <= ClientFiles; ++value) {
+        if (m_categoryEnabled.contains(value))
+            continue;
+        // A new build ships the pack itself. The author's own options.txt and
+        // server list are the first thing to leave out, and stay out until
+        // they are ticked once - that choice is remembered too.
+        m_categoryEnabled.insert(value, static_cast<Category>(value) != ClientFiles);
+    }
+}
+
+bool BerryPublishPage::categoryEnabled(Category category) const
+{
+    return m_categoryEnabled.value(static_cast<int>(category), category != ClientFiles);
+}
+
+bool BerryPublishPage::defaultSelected(const Item& item) const
+{
+    if (item.locked)
+        return true;
+    // A jar that is not in the pack yet is the author's own experiment until
+    // it is ticked once.
+    if (item.local)
+        return false;
+    return categoryEnabled(item.category);
+}
+
+void BerryPublishPage::applyState()
+{
+    for (auto& item : m_items)
+        item.selected = m_overrides.value(item.relPath, defaultSelected(item));
+}
+
+bool BerryPublishPage::saveState()
+{
+    const QString path = statePath();
+    if (path.isEmpty())
+        return false;
+
+    QJsonObject categories;
+    for (int value = Mods; value <= ClientFiles; ++value)
+        categories.insert(stateKey(static_cast<Category>(value)), categoryEnabled(static_cast<Category>(value)));
+
+    // Only files that differ from the category default are stored: the file
+    // then reads as "what I left out" (and which local jars I added), which is
+    // exactly what the author wants to check before a release.
+    QSet<QString> known;
+    for (const auto& item : m_items)
+        known.insert(item.relPath);
+    QJsonObject files;
+    for (auto it = m_overrides.cbegin(); it != m_overrides.cend(); ++it) {
+        if (!known.contains(it.key()))
+            continue;
+        files.insert(it.key(), it.value());
+    }
+
+    QJsonObject root;
+    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("categories"), categories);
+    root.insert(QStringLiteral("files"), files);
+
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    return file.commit();
+}
+
+void BerryPublishPage::setCategoryEnabled(Category category, bool enabled)
+{
+    m_categoryEnabled.insert(static_cast<int>(category), enabled);
+    for (auto& item : m_items) {
+        if (item.category != category)
+            continue;
+        m_overrides.remove(item.relPath);
+        if (!item.locked)
+            item.selected = enabled;
+    }
+    saveState();
+    populate();
+    buildPreview();
 }
 
 void BerryPublishPage::showPreviewTab()
@@ -227,7 +362,9 @@ void BerryPublishPage::buildUi()
 
     auto* intro = new QLabel(tr("Собирает обновление из этого инстанса. Моды с Modrinth и CurseForge игроки "
                                  "скачивают сами; конфиги, ресурспаки, шейдеры и эмоции уходят в пак и в архивы "
-                                 "новых установок; локальные jar дополнительно загружаются на сервер."),
+                                 "новых установок; локальные jar дополнительно загружаются на сервер.\n"
+                                 "Галочки и исключения запоминаются в develope/.publish-state.json, "
+                                 "а перед каждой публикацией создаётся бекап инстанса."),
                              this);
     intro->setWordWrap(true);
     intro->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
@@ -251,6 +388,7 @@ void BerryPublishPage::buildUi()
     refresh->setFixedHeight(30);
     refresh->setToolTip(tr("Перечитать файлы инстанса и пака, не закрывая редактор"));
     connect(refresh, &QPushButton::clicked, this, [this] {
+        loadState();
         scan();
         populate();
         buildPreview();
@@ -298,6 +436,12 @@ void BerryPublishPage::buildUi()
 
     auto* footer = new QHBoxLayout();
     footer->setSpacing(8);
+    auto* backups = new QPushButton(tr("Бекапы"), this);
+    backups->setFixedHeight(34);
+    backups->setToolTip(tr("Снимки инстанса, которые push.py сделал перед публикациями"));
+    connect(backups, &QPushButton::clicked, this, &BerryPublishPage::openBackups);
+    footer->addWidget(backups);
+
     auto* console = new QPushButton(tr("Консоль"), this);
     console->setFixedHeight(34);
     console->setToolTip(tr("Команды packwiz в папке сборки: скачать мод, обновить пак."));
@@ -327,6 +471,11 @@ void BerryPublishPage::buildUi()
         if (item.locked)
             return;
         item.selected = row->checkState(0) == Qt::Checked;
+        if (item.selected == defaultSelected(item))
+            m_overrides.remove(item.relPath);
+        else
+            m_overrides.insert(item.relPath, item.selected);
+        saveState();
         refreshSummary();
     });
     connect(m_tree, &QTreeWidget::currentItemChanged, this,
@@ -370,6 +519,31 @@ QWidget* BerryPublishPage::buildFilesPage()
     m_search->setClearButtonEnabled(true);
     searchRow->addWidget(m_search, 1);
     layout->addLayout(searchRow);
+
+    auto* pushRow = new QHBoxLayout();
+    pushRow->setSpacing(12);
+    auto* pushLabel = new QLabel(tr("Пушить:"), page);
+    pushLabel->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
+    pushRow->addWidget(pushLabel);
+    const QList<QPair<QString, Category>> switches = {
+        { tr("моды"), Mods },           { tr("ресурспаки"), ResourcePacks },
+        { tr("шейдеры"), Shaders },    { tr("конфиги"), Configs },
+        { tr("эмоции"), Emotes },       { tr("клиентские"), ClientFiles },
+    };
+    for (const auto& [label, category] : switches) {
+        auto* box = new QCheckBox(label, page);
+        box->setChecked(categoryEnabled(category));
+        box->setToolTip(tr("Что попадёт в обновление. Выбор запоминается и переживает перезапуск."));
+        connect(box, &QCheckBox::toggled, this, [this, category](bool on) {
+            if (m_populating)
+                return;
+            setCategoryEnabled(category, on);
+        });
+        m_categoryChecks.insert(static_cast<int>(category), box);
+        pushRow->addWidget(box);
+    }
+    pushRow->addStretch(1);
+    layout->addLayout(pushRow);
 
     auto* toolsRow = new QHBoxLayout();
     toolsRow->setSpacing(8);
@@ -459,6 +633,7 @@ void BerryPublishPage::scan()
     scanConfigs();
     scanEmotes();
     scanClientFiles();
+    applyState();
 }
 
 void BerryPublishPage::addItem(Item item)
@@ -675,6 +850,10 @@ void BerryPublishPage::populate()
         return;
 
     m_populating = true;
+    for (auto it = m_categoryChecks.cbegin(); it != m_categoryChecks.cend(); ++it) {
+        if (it.value())
+            it.value()->setChecked(categoryEnabled(static_cast<Category>(it.key())));
+    }
     m_tree->clear();
     const Category category = currentCategory();
 
@@ -741,10 +920,17 @@ void BerryPublishPage::setCategorySelected(bool selected)
     for (auto& item : m_items) {
         if (item.locked || !matchesFilter(item))
             continue;
-        if (category == All || item.category == category)
-            item.selected = selected;
+        if (category != All && item.category != category)
+            continue;
+        item.selected = selected;
+        if (selected == defaultSelected(item))
+            m_overrides.remove(item.relPath);
+        else
+            m_overrides.insert(item.relPath, selected);
     }
+    saveState();
     populate();
+    buildPreview();
 }
 
 void BerryPublishPage::refreshSummary()
@@ -757,12 +943,15 @@ void BerryPublishPage::refreshSummary()
     int fromCurseforge = 0;
     int selectedLocal = 0;
     int removedMods = 0;
+    int selectedMods = 0;
     QHash<int, int> counts;
 
     for (const auto& item : m_items) {
         counts[static_cast<int>(item.category)]++;
         if (item.selected)
             ++selected;
+        if (item.category == Mods && item.selected && !item.locked)
+            ++selectedMods;
         if (item.category == Mods && item.selected) {
             if (item.source == QLatin1String("Modrinth"))
                 ++fromModrinth;
@@ -774,6 +963,12 @@ void BerryPublishPage::refreshSummary()
         if (item.category == Mods && !item.selected && !item.local && !item.locked)
             ++removedMods;
     }
+
+    // "No mods ticked" must never mean "delete every mod from the pack":
+    // turning the mods switch off leaves the pack untouched instead.
+    const bool keepMods = selectedMods > 0;
+    if (!keepMods)
+        removedMods = 0;
 
     if (m_category) {
         for (int row = 0; row < m_category->count(); ++row) {
@@ -791,7 +986,14 @@ void BerryPublishPage::refreshSummary()
                          .arg(fromCurseforge)
                          .arg(selectedLocal));
 
-    if (removedMods > 0) {
+    if (!keepMods && counts.value(static_cast<int>(Mods)) > 0) {
+        m_hint->setText(tr("Моды не выбраны — пак оставит их как есть, ничего не удалится. "
+                           "Чтобы добавить или убрать мод, отметь его галочкой в категории «Моды»."));
+        m_hint->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
+        m_hint->show();
+        m_confirm->hide();
+        m_confirm->setChecked(false);
+    } else if (removedMods > 0) {
         m_hint->setText(tr("Без %1 модов игроки останутся без них: файлы удалятся у всех. "
                            "Это не затронет сервер, но может сломать вход.")
                             .arg(removedMods));
@@ -877,6 +1079,11 @@ void BerryPublishPage::buildPreview()
     const QDir pack(m_packRoot);
     const QDir game(m_gameRoot);
     const bool hasPack = !m_packRoot.isEmpty() && QFileInfo::exists(pack.filePath(QStringLiteral("pack.toml")));
+    // Matches writeSelection(): without a single ticked mod the push leaves the
+    // pack's mods untouched, so the preview must not promise removals.
+    const bool keepMods = std::any_of(m_items.cbegin(), m_items.cend(), [](const Item& item) {
+        return item.category == Mods && item.selected && !item.locked;
+    });
 
     for (auto& item : m_items) {
         item.change = Item::Change::Same;
@@ -903,6 +1110,8 @@ void BerryPublishPage::buildPreview()
             }
 
             if (!item.selected) {
+                if (!keepMods)
+                    continue;
                 item.change = Item::Change::Remove;
                 item.where = tr("Удалится из пака у всех игроков");
                 continue;
@@ -1055,13 +1264,17 @@ bool BerryPublishPage::writeSelection()
         }
     }
 
-    QJsonObject mods;
-    mods.insert(QStringLiteral("keep"), keep);
-    mods.insert(QStringLiteral("add"), add);
-
     QJsonObject root;
     root.insert(QStringLiteral("files"), files);
-    root.insert(QStringLiteral("mods"), mods);
+    // An empty "mods" block would make push.py remove every mod from the pack
+    // (anything missing from "keep" is deleted). When the author unticked the
+    // whole category, leave the pack's mods alone instead.
+    if (!keep.isEmpty() || !add.isEmpty()) {
+        QJsonObject mods;
+        mods.insert(QStringLiteral("keep"), keep);
+        mods.insert(QStringLiteral("add"), add);
+        root.insert(QStringLiteral("mods"), mods);
+    }
     if (!m_gameRoot.isEmpty())
         root.insert(QStringLiteral("instance"), QFileInfo(m_gameRoot).dir().absolutePath());
 
@@ -1096,6 +1309,173 @@ void BerryPublishPage::setStatus(const QString& text, const QColor& color)
         return;
     m_status->setStyleSheet(QStringLiteral("color: %1;").arg(color.name()));
     m_status->setText(text);
+}
+
+void BerryPublishPage::openBackups()
+{
+    const QString root = backupsDir();
+    if (root.isEmpty()) {
+        setStatus(tr("Бекапы доступны только в dev-установке с папкой develope."), theme::Warn);
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Бекапы инстанса"));
+    dialog.resize(620, 380);
+    auto* layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(12, 12, 12, 12);
+    layout->setSpacing(8);
+
+    auto* hint = new QLabel(tr("Бекап создаётся автоматически перед каждой публикацией, так что сборку "
+                               "можно менять дальше и в любой момент вернуться к прежнему состоянию."),
+                            &dialog);
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+
+    auto* list = new QTreeWidget(&dialog);
+    list->setColumnCount(3);
+    list->setHeaderLabels({ tr("Когда"), tr("Файлов"), tr("Объём") });
+    list->setRootIsDecorated(false);
+    list->setUniformRowHeights(true);
+    list->setAlternatingRowColors(true);
+    list->setSelectionMode(QAbstractItemView::SingleSelection);
+    list->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    list->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    list->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    list->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    layout->addWidget(list, 1);
+
+    const QDir dir(root);
+    const QStringList names = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed);
+    for (const QString& name : names) {
+        QFile manifest(dir.filePath(name + QStringLiteral("/manifest.json")));
+        if (!manifest.open(QIODevice::ReadOnly))
+            continue;
+        const QJsonObject meta = QJsonDocument::fromJson(manifest.readAll()).object();
+        auto* row = new QTreeWidgetItem(list);
+        row->setText(0, meta.value(QStringLiteral("time")).toString(name));
+        row->setText(1, QString::number(meta.value(QStringLiteral("files")).toInt()));
+        row->setText(2, humanSize(static_cast<qint64>(meta.value(QStringLiteral("bytes")).toDouble())));
+        row->setData(0, Qt::UserRole, name);
+        row->setToolTip(0, QDir::toNativeSeparators(dir.filePath(name)));
+    }
+
+    if (list->topLevelItemCount() == 0) {
+        auto* empty = new QLabel(tr("Бекапов ещё нет: первый появится при следующей публикации."), &dialog);
+        empty->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
+        layout->addWidget(empty);
+    } else {
+        list->setCurrentItem(list->topLevelItem(0));
+    }
+
+    auto* buttons = new QHBoxLayout();
+    buttons->setSpacing(8);
+    auto* openFolder = new QPushButton(tr("Открыть папку"), &dialog);
+    auto* restore = new QPushButton(tr("Восстановить"), &dialog);
+    restore->setObjectName(QStringLiteral("primary"));
+    auto* close = new QPushButton(tr("Закрыть"), &dialog);
+    restore->setEnabled(list->topLevelItemCount() > 0);
+    buttons->addWidget(openFolder);
+    buttons->addStretch(1);
+    buttons->addWidget(close);
+    buttons->addWidget(restore);
+    layout->addLayout(buttons);
+
+    connect(close, &QPushButton::clicked, &dialog, &QDialog::reject);
+    connect(openFolder, &QPushButton::clicked, &dialog, [root] {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(root));
+    });
+    connect(restore, &QPushButton::clicked, &dialog, [this, list, &dialog] {
+        QTreeWidgetItem* row = list->currentItem();
+        if (!row)
+            return;
+        const QString name = row->data(0, Qt::UserRole).toString();
+        const auto answer = QMessageBox::question(&dialog, tr("Восстановить бекап"),
+                                                  tr("Файлы инстанса вернутся к состоянию «%1».\n"
+                                                     "Текущая сборка не удаляется, но совпадающие файлы "
+                                                     "будут перезаписаны. Продолжить?")
+                                                      .arg(row->text(0)),
+                                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes)
+            return;
+        dialog.accept();
+        restoreBackup(name);
+    });
+
+    dialog.exec();
+}
+
+void BerryPublishPage::restoreBackup(const QString& name)
+{
+    if (m_publishing || m_developeDir.isEmpty())
+        return;
+    if (m_instance && m_instance->isRunning()) {
+        setStatus(tr("Закрой Minecraft: бекап нельзя развернуть на ходу."), theme::Warn);
+        return;
+    }
+    const QString script = QDir(m_developeDir).filePath(QStringLiteral("push.ps1"));
+    if (!QFileInfo::exists(script)) {
+        setStatus(tr("Не найден develope/push.ps1."), theme::Err);
+        return;
+    }
+
+    m_publishing = true;
+    m_publish->setEnabled(false);
+    if (m_all)
+        m_all->setEnabled(false);
+    if (m_none)
+        m_none->setEnabled(false);
+    if (m_tabs)
+        m_tabs->setCurrentIndex(0);
+    m_log->clear();
+    m_log->show();
+    appendLog(tr("Восстанавливаю бекап %1…\n").arg(name));
+    setStatus(tr("Восстанавливаю бекап %1…").arg(name), theme::Muted);
+
+    auto* process = new QProcess(this);
+    process->setWorkingDirectory(m_developeDir);
+    process->setProcessChannelMode(QProcess::MergedChannels);
+
+    connect(process, &QProcess::readyReadStandardOutput, this, [this, process] {
+        appendLog(QString::fromLocal8Bit(process->readAllStandardOutput()));
+    });
+    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
+        appendLog(process->errorString() + QLatin1Char('\n'));
+        if (error != QProcess::FailedToStart)
+            return;
+        m_publishing = false;
+        if (m_all)
+            m_all->setEnabled(true);
+        if (m_none)
+            m_none->setEnabled(true);
+        refreshSummary();
+        setStatus(tr("Не удалось запустить восстановление: %1").arg(process->errorString()), theme::Err);
+    });
+    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, process](int code, QProcess::ExitStatus) {
+                m_publishing = false;
+                if (m_all)
+                    m_all->setEnabled(true);
+                if (m_none)
+                    m_none->setEnabled(true);
+                if (code == 0) {
+                    setStatus(tr("Бекап развёрнут. Проверь сборку и публикуй заново."), theme::Ok);
+                    appendLog(tr("\nГотово.\n"));
+                    scan();
+                    populate();
+                    buildPreview();
+                } else {
+                    setStatus(tr("Восстановление остановилось с кодом %1 — смотри лог ниже.").arg(code),
+                              theme::Err);
+                }
+                refreshSummary();
+                process->deleteLater();
+            });
+
+    const QStringList args{ QStringLiteral("-NoProfile"), QStringLiteral("-ExecutionPolicy"),
+                            QStringLiteral("Bypass"), QStringLiteral("-File"),
+                            QDir::toNativeSeparators(script), QStringLiteral("-Restore"), name };
+    process->start(QStringLiteral("powershell.exe"), args);
 }
 
 void BerryPublishPage::publish()

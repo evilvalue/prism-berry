@@ -77,3 +77,5 @@ develope/.env
 
 # publish editor selection
 develope/.publish-selection.json
+develope/.publish-state.json
+develope/backups/

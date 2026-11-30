@@ -107,6 +107,21 @@ class BerryPublishPage : public QWidget, public BasePage {
     void refreshSummary();
     bool writeSelection();
     void publish();
+    void openBackups();
+    void restoreBackup(const QString& name);
+
+    /// Selection memory: the category switches and every file the author
+    /// ticked or unticked are kept in develope/.publish-state.json, so the
+    /// same "what leaves this instance" survives restarts like mod toggles do.
+    static QString stateKey(Category category);
+    QString statePath() const;
+    QString backupsDir() const;
+    void loadState();
+    bool saveState();
+    bool categoryEnabled(Category category) const;
+    bool defaultSelected(const Item& item) const;
+    void applyState();
+    void setCategoryEnabled(Category category, bool enabled);
     void appendLog(const QString& text);
     void setStatus(const QString& text, const QColor& color);
     bool matchesFilter(const Item& item) const;
@@ -122,6 +137,9 @@ class BerryPublishPage : public QWidget, public BasePage {
     QString m_developeDir;
     QString m_selectionPath;
     QVector<Item> m_items;
+    QHash<int, bool> m_categoryEnabled;
+    QHash<QString, bool> m_overrides;
+    QHash<int, QCheckBox*> m_categoryChecks;
     bool m_publishing = false;
 
     QComboBox* m_category = nullptr;

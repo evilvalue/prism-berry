@@ -281,6 +281,176 @@ def upload_mods(pack_root: Path) -> None:
         transport.close()
 
 
+BACKUP_ROOT = HERE / "backups"
+# Big folders that change on every launch or only hold diagnostics. Rolling
+# them back would overwrite logs someone asked to read and would make every
+# backup grow by the size of the instance's caches.
+BACKUP_SKIP = {
+    "logs",
+    "crash-reports",
+    "screenshots",
+    "journeymap",
+    ".cache",
+    "dynamic-resource-pack-cache",
+    "downloads",
+    "temp",
+}
+
+
+def backup_keep() -> int:
+    try:
+        return max(1, int(setting("BACKUP_KEEP", "10")))
+    except ValueError:
+        return 10
+
+
+def instance_files(instance: Path):
+    """Yield (relative path, file) for everything a rollback needs."""
+    for name in ("instance.cfg", "mmc-pack.json", "README.txt", "icon.png"):
+        path = instance / name
+        if path.is_file():
+            yield Path(name), path
+
+    mc = instance / "minecraft"
+    if not mc.is_dir():
+        return
+    for item in sorted(mc.rglob("*")):
+        if not item.is_file():
+            continue
+        rel = Path("minecraft") / item.relative_to(mc)
+        if hidden(item.relative_to(mc)) or is_secret(rel):
+            continue
+        if len(rel.parts) > 1 and rel.parts[1] in BACKUP_SKIP:
+            continue
+        if item.suffix.lower() in (".log", ".tmp"):
+            continue
+        yield rel, item
+
+
+def backup_dirs() -> list[Path]:
+    if not BACKUP_ROOT.is_dir():
+        return []
+    return sorted(
+        (item for item in BACKUP_ROOT.iterdir() if (item / "instance").is_dir()),
+        key=lambda item: item.name,
+        reverse=True,
+    )
+
+
+def latest_backup() -> Path | None:
+    dirs = backup_dirs()
+    return dirs[0] if dirs else None
+
+
+def create_backup(instance: Path, selection: Path | None) -> Path | None:
+    """Snapshot the instance before the pack is rewritten.
+
+    Publishing copies files out of the instance and removes mods from the pack,
+    so without a snapshot the previous build exists only in git (and not at all
+    for configs). Unchanged files are hard-linked to the previous snapshot, so a
+    new backup takes seconds and only costs the size of what actually changed.
+    """
+    if setting("BACKUP_SKIP", "").lower() in ("1", "true", "yes"):
+        print("Бекап пропущен (BACKUP_SKIP).", flush=True)
+        return None
+    if not (instance / "minecraft").is_dir():
+        print(f"Бекап не создан: нет папки minecraft в {instance}", flush=True)
+        return None
+
+    BACKUP_ROOT.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y-%m-%d_%H-%M-%S")
+    target = BACKUP_ROOT / stamp
+    suffix = 1
+    while target.exists():
+        target = BACKUP_ROOT / f"{stamp}-{suffix}"
+        suffix += 1
+    previous = latest_backup()
+    target.mkdir()
+
+    files = 0
+    total = 0
+    for rel, source in instance_files(instance):
+        dest = target / "instance" / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        stat = source.stat()
+        linked = False
+        if previous is not None:
+            old = previous / "instance" / rel
+            try:
+                old_stat = old.stat()
+            except OSError:
+                old_stat = None
+            # copy2 keeps the source mtime, so equal size and mtime means the
+            # same content and the file can be shared with the older backup.
+            if old_stat and old_stat.st_size == stat.st_size and old_stat.st_mtime_ns == stat.st_mtime_ns:
+                try:
+                    os.link(old, dest)
+                    linked = True
+                except OSError:
+                    linked = False
+        if not linked:
+            shutil.copy2(source, dest)
+        files += 1
+        total += stat.st_size
+
+    manifest = {
+        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "instance": str(instance),
+        "files": files,
+        "bytes": total,
+        "selection": selection.name if selection else "",
+    }
+    (target / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    if selection and selection.is_file():
+        shutil.copy2(selection, target / "selection.json")
+
+    keep = backup_keep()
+    for old in backup_dirs()[keep:]:
+        shutil.rmtree(old, ignore_errors=True)
+
+    print(f"Бекап инстанса: {target} ({files} файлов, {total / 1048576:.1f} МБ)", flush=True)
+    return target
+
+
+def restore_backup(name: str, instance: Path) -> int:
+    if not name or "/" in name or "\\" in name or name in (".", ".."):
+        raise SystemExit(f"Некорректное имя бекапа: {name}")
+    source = BACKUP_ROOT / name / "instance"
+    if not source.is_dir():
+        raise SystemExit(f"Бекап не найден: {BACKUP_ROOT / name}")
+    if not (instance / "instance.cfg").is_file():
+        raise SystemExit(f"Инстанс не найден: {instance}")
+
+    restored = 0
+    for item in sorted(source.rglob("*")):
+        if not item.is_file():
+            continue
+        rel = item.relative_to(source)
+        dest = instance / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(item, dest)
+        restored += 1
+    print(f"Бекап {name}: восстановлено файлов {restored}.", flush=True)
+    return 0
+
+
+def list_backups() -> int:
+    dirs = backup_dirs()
+    if not dirs:
+        print("Бекапов пока нет.", flush=True)
+        return 0
+    for item in dirs:
+        data = {}
+        manifest = item / "manifest.json"
+        if manifest.is_file():
+            data = json.loads(manifest.read_text(encoding="utf-8-sig"))
+        print(
+            f"{item.name}  {data.get('files', '?')} файлов  {int(data.get('bytes', 0)) / 1048576:.1f} МБ",
+            flush=True,
+        )
+    return 0
+
+
 def publish_repo(pack_root: Path) -> None:
     run(["git", "add", "-A"], pack_root)
     staged = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=str(pack_root))
@@ -296,7 +466,12 @@ def publish_repo(pack_root: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Publish the BerryTrip instance")
     parser.add_argument("--selection", type=Path, help="JSON written by the publish editor")
+    parser.add_argument("--restore", metavar="NAME", help="Restore the instance from a backup")
+    parser.add_argument("--list-backups", action="store_true", help="List instance backups")
     args = parser.parse_args()
+
+    if args.list_backups:
+        return list_backups()
 
     pack_root = Path(setting("PACKWIZ_DIR")).expanduser()
     files: set[str] | None = None
@@ -308,10 +483,16 @@ def main() -> int:
     # The editor may run against the installed instance while INSTANCE_DIR in
     # .env points at the developer copy; the selection carries the real path.
     instance = chosen_instance or Path(setting("INSTANCE_DIR")).expanduser()
+    if args.restore:
+        return restore_backup(args.restore, instance)
     if not (pack_root / "pack.toml").is_file():
         raise SystemExit(f"PACKWIZ_DIR не похож на пак: {pack_root}")
     if not (instance / "instance.cfg").is_file():
         raise SystemExit(f"Инстанс не найден: {instance}")
+
+    # Snapshot before anything is copied or removed: this is the state the
+    # author can roll back to after the pack has moved on.
+    create_backup(instance, args.selection)
 
     if args.selection:
         if has_mods:
