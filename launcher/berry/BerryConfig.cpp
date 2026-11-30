@@ -124,14 +124,28 @@ QByteArray Config::pinnedSha256()
 namespace {
 /// BERRY_PACK_BASE lets the update path run against a local test pack; the
 /// shipped build always uses the real one.
+QString s_packBaseOverride;
+
 QString packBaseUrl()
 {
     const QString custom = qEnvironmentVariable("BERRY_PACK_BASE");
-    if (custom.isEmpty())
-        return QString::fromLatin1(PackBaseUrl);
-    return custom.endsWith(QLatin1Char('/')) ? custom : custom + QLatin1Char('/');
+    if (!custom.isEmpty())
+        return custom.endsWith(QLatin1Char('/')) ? custom : custom + QLatin1Char('/');
+    if (!s_packBaseOverride.isEmpty())
+        return s_packBaseOverride;
+    return QString::fromLatin1(PackBaseUrl);
 }
 }  // namespace
+
+QString Config::packBaseUrlValue()
+{
+    return packBaseUrl();
+}
+
+void Config::setPackBaseUrl(const QString& base)
+{
+    s_packBaseOverride = base.endsWith(QLatin1Char('/')) ? base : base + QLatin1Char('/');
+}
 
 QUrl Config::packIndexUrl()
 {

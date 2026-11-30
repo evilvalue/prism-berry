@@ -180,6 +180,10 @@ void PackSync::start()
     m_pendingRetries = 0;
     m_indexUnreachable = false;
     m_running = true;
+    m_indexAttempt = 0;
+    m_baseCandidates = { Config::packBaseUrlValue(),
+                         QStringLiteral("https://raw.githubusercontent.com/evilvalue/berry/main/"),
+                         QStringLiteral("https://cdn.jsdelivr.net/gh/evilvalue/berry@main/") };
 
     loadState();
     fetchIndex();
@@ -209,21 +213,45 @@ void PackSync::fail(const QString& message)
 
 void PackSync::fetchIndex()
 {
+    // Two attempts per host, then the next mirror. A provider that blocks or
+    // throttles Pages, or a single dropped connection here, used to abort the
+    // whole update and leave the player on an old build with no explanation.
+    constexpr int kAttemptsPerHost = 2;
+
     QNetworkRequest request(Config::packIndexUrl());
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
 
+    const int attempt = m_indexAttempt;
     auto* reply = APPLICATION->network()->get(request);
     m_replies.insert(reply);
-    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, attempt] {
         m_replies.remove(reply);
         reply->deleteLater();
         if (!m_running)
             return;
 
         if (reply->error() != QNetworkReply::NoError) {
+            const int nextAttempt = attempt + 1;
+            if (nextAttempt < m_baseCandidates.size() * kAttemptsPerHost) {
+                const int nextHost = nextAttempt / kAttemptsPerHost;
+                if (nextHost != attempt / kAttemptsPerHost) {
+                    Config::setPackBaseUrl(m_baseCandidates.at(nextHost));
+                    qWarning().noquote() << QStringLiteral("BerryTrip: манифест недоступен, пробую зеркало %1")
+                                                .arg(m_baseCandidates.at(nextHost));
+                }
+                m_indexAttempt = nextAttempt;
+                QTimer::singleShot(1200, this, [this] {
+                    if (m_running)
+                        fetchIndex();
+                });
+                return;
+            }
+
             m_running = false;
             m_indexUnreachable = true;
-            emit finished(false, QStringLiteral("Не удалось скачать манифест: %1").arg(reply->errorString()));
+            emit finished(false, QStringLiteral("Не удалось скачать манифест обновления: %1. Проверьте интернет "
+                                                "(и антивирус: он не должен блокировать BerryTrip).")
+                                         .arg(reply->errorString()));
             return;
         }
 

@@ -61,6 +61,10 @@ class Updater : public QObject {
 
    private:
     void handleCheckReply(QNetworkReply* reply);
+    /// GitHub's API is rate limited per IP, and several players can share one
+    /// address. When it refuses, the version file published with every release
+    /// is read through the plain /releases/latest/download/ path instead.
+    void fallbackCheck();
     void handleDownloadReply(QNetworkReply* reply);
     void failDownload(const QString& error);
     static QString normalizedVersion(QString version);
@@ -79,6 +83,7 @@ class Updater : public QObject {
     qint64 m_expectedSize = -1;
     bool m_downloading = false;
     bool m_installerReady = false;
+    bool m_fallbackTried = false;
 };
 
 }  // namespace berry

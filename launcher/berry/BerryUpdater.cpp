@@ -30,6 +30,7 @@ namespace berry {
 
 namespace {
 constexpr auto ReleasesApi = "https://api.github.com/repos/evilvalue/prism-berry/releases/latest";
+constexpr auto ReleasesLatest = "https://github.com/evilvalue/prism-berry/releases/latest/download/";
 constexpr qint64 MinInstallerSize = 5 * 1024 * 1024;
 }  // namespace
 
@@ -68,6 +69,7 @@ void Updater::check()
     m_installerUrl.clear();
     m_digest.clear();
     m_expectedSize = -1;
+    m_fallbackTried = false;
 
     QNetworkRequest request(QUrl(QString::fromLatin1(ReleasesApi)));
     request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("BerryTrip/") + Config::version());
@@ -95,6 +97,11 @@ void Updater::handleCheckReply(QNetworkReply* reply)
     reply->deleteLater();
 
     if (error != QNetworkReply::NoError || status != 200) {
+        if (!m_fallbackTried) {
+            m_fallbackTried = true;
+            fallbackCheck();
+            return;
+        }
         emit checkFailed(status > 0 ? tr("GitHub ответил HTTP %1.").arg(status) : networkError);
         return;
     }
@@ -142,6 +149,43 @@ void Updater::handleCheckReply(QNetworkReply* reply)
     m_expectedSize = size;
 
     emit available(m_version, m_notes, m_releasePage, m_installerUrl, m_digest, m_expectedSize);
+}
+
+void Updater::fallbackCheck()
+{
+    QNetworkRequest versionRequest(QUrl(QString::fromLatin1(ReleasesLatest) + QStringLiteral("latest.txt")));
+    versionRequest.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("BerryTrip/") + Config::version());
+    versionRequest.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    versionRequest.setTransferTimeout(15000);
+
+    auto* reply = m_network->get(versionRequest);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray body = reply->readAll().trimmed();
+        const auto error = reply->error();
+        reply->deleteLater();
+
+        if (error != QNetworkReply::NoError || status != 200 || body.isEmpty()) {
+            emit checkFailed(status > 0 ? tr("GitHub ответил HTTP %1.").arg(status) : error == QNetworkReply::NoError
+                                                                                     ? tr("Не удалось проверить обновление.")
+                                                                                     : tr("GitHub недоступен: %1").arg(reply->errorString()));
+            return;
+        }
+
+        const QString latest = normalizedVersion(QString::fromUtf8(body));
+        if (!isNewer(latest, Config::version())) {
+            emit upToDate(Config::version());
+            return;
+        }
+
+        m_version = latest;
+        m_notes.clear();
+        m_releasePage = QUrl(QStringLiteral("https://github.com/evilvalue/prism-berry/releases/latest"));
+        m_installerUrl = QUrl(QString::fromLatin1(ReleasesLatest) + QStringLiteral("BerryTrip-Setup.exe"));
+        m_digest.clear();
+        m_expectedSize = -1;
+        emit available(m_version, m_notes, m_releasePage, m_installerUrl, m_digest, m_expectedSize);
+    });
 }
 
 void Updater::download()

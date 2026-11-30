@@ -168,6 +168,10 @@ class PackSync : public QObject {
     int m_inFlight = 0;
     int m_pendingMetafiles = 0;
     int m_pendingRetries = 0;
+    /// Pack hosts tried in order when the primary one does not answer; the
+    /// same files live on GitHub Pages, raw GitHub and jsDelivr.
+    QStringList m_baseCandidates;
+    int m_indexAttempt = 0;
     bool m_running = false;
     bool m_indexUnreachable = false;
 };

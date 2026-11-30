@@ -43,6 +43,12 @@ class Config {
 
     /// packwiz index (HTTPS manifest with a sha256 for every file).
     static QUrl packIndexUrl();
+    /// Current pack host (ends with a slash).
+    static QString packBaseUrlValue();
+    /// Switches the pack host for the rest of the session. Used when the
+    /// primary host does not answer: the same files are then fetched from a
+    /// mirror instead of leaving the player without an update.
+    static void setPackBaseUrl(const QString& base);
     /// Absolute URL of a file listed in the index.
     static QUrl packFileUrl(const QString& relativePath);
 
