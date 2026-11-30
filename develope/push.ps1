@@ -1,6 +1,7 @@
 param(
     [string] $Selection = "",
     [string] $Restore = "",
+    [switch] $Backup,
     [string] $Instance = "",
     [switch] $ListBackups,
     [Parameter(ValueFromRemainingArguments = $true)]
@@ -22,6 +23,9 @@ if ($Selection) {
 }
 if ($Restore) {
     $extra += @("--restore", $Restore)
+}
+if ($Backup) {
+    $extra += "--backup"
 }
 if ($Instance) {
     $extra += @("--instance", $Instance)

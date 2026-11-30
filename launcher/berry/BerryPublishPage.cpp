@@ -469,11 +469,12 @@ void BerryPublishPage::buildUi()
 
     auto* footer = new QHBoxLayout();
     footer->setSpacing(8);
-    auto* backups = new QPushButton(tr("Бекапы"), this);
-    backups->setFixedHeight(34);
-    backups->setToolTip(tr("Снимки инстанса, которые push.py сделал перед публикациями"));
-    connect(backups, &QPushButton::clicked, this, &BerryPublishPage::openBackups);
-    footer->addWidget(backups);
+    m_backups = new QPushButton(tr("Бекапы"), this);
+    m_backups->setFixedHeight(34);
+    m_backups->setToolTip(tr("Снимки инстанса: создаются перед публикацией, можно сделать и вручную"));
+    connect(m_backups, &QPushButton::clicked, this, &BerryPublishPage::openBackups);
+    footer->addWidget(m_backups);
+    updateBackupsButton();
 
     auto* console = new QPushButton(tr("Консоль"), this);
     console->setFixedHeight(34);
@@ -1359,8 +1360,9 @@ void BerryPublishPage::openBackups()
     layout->setContentsMargins(12, 12, 12, 12);
     layout->setSpacing(8);
 
-    auto* hint = new QLabel(tr("Бекап создаётся автоматически перед каждой публикацией, так что сборку "
-                               "можно менять дальше и в любой момент вернуться к прежнему состоянию."),
+    auto* hint = new QLabel(tr("Бекап создаётся автоматически перед каждой публикацией, а кнопкой ниже "
+                               "снимок можно сделать и вручную. Восстановление не удаляет текущие файлы, "
+                               "но перезаписывает совпадающие."),
                             &dialog);
     hint->setWordWrap(true);
     layout->addWidget(hint);
@@ -1378,45 +1380,77 @@ void BerryPublishPage::openBackups()
     list->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
     layout->addWidget(list, 1);
 
-    const QDir dir(root);
-    const QStringList names = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed);
-    for (const QString& name : names) {
-        QFile manifest(dir.filePath(name + QStringLiteral("/manifest.json")));
-        if (!manifest.open(QIODevice::ReadOnly))
-            continue;
-        const QJsonObject meta = QJsonDocument::fromJson(manifest.readAll()).object();
-        auto* row = new QTreeWidgetItem(list);
-        row->setText(0, meta.value(QStringLiteral("time")).toString(name));
-        row->setText(1, QString::number(meta.value(QStringLiteral("files")).toInt()));
-        row->setText(2, humanSize(static_cast<qint64>(meta.value(QStringLiteral("bytes")).toDouble())));
-        row->setData(0, Qt::UserRole, name);
-        row->setToolTip(0, QDir::toNativeSeparators(dir.filePath(name)));
-    }
-
-    if (list->topLevelItemCount() == 0) {
-        auto* empty = new QLabel(tr("Бекапов ещё нет: первый появится при следующей публикации."), &dialog);
-        empty->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
-        layout->addWidget(empty);
-    } else {
-        list->setCurrentItem(list->topLevelItem(0));
-    }
+    auto* empty = new QLabel(tr("Бекапов ещё нет: сделай снимок кнопкой «Снимок сейчас»."), &dialog);
+    empty->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
+    layout->addWidget(empty);
 
     auto* buttons = new QHBoxLayout();
     buttons->setSpacing(8);
+    auto* snapshot = new QPushButton(tr("Снимок сейчас"), &dialog);
     auto* openFolder = new QPushButton(tr("Открыть папку"), &dialog);
+    auto* remove = new QPushButton(tr("Удалить"), &dialog);
     auto* restore = new QPushButton(tr("Восстановить"), &dialog);
     restore->setObjectName(QStringLiteral("primary"));
     auto* close = new QPushButton(tr("Закрыть"), &dialog);
-    restore->setEnabled(list->topLevelItemCount() > 0);
+    buttons->addWidget(snapshot);
     buttons->addWidget(openFolder);
     buttons->addStretch(1);
+    buttons->addWidget(remove);
     buttons->addWidget(close);
     buttons->addWidget(restore);
     layout->addLayout(buttons);
 
+    const QDir dir(root);
+    auto fill = [&] {
+        list->clear();
+        const QStringList names = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed);
+        for (const QString& name : names) {
+            QFile manifest(dir.filePath(name + QStringLiteral("/manifest.json")));
+            if (!manifest.open(QIODevice::ReadOnly))
+                continue;
+            const QJsonObject meta = QJsonDocument::fromJson(manifest.readAll()).object();
+            auto* row = new QTreeWidgetItem(list);
+            row->setText(0, meta.value(QStringLiteral("time")).toString(name));
+            row->setText(1, QString::number(meta.value(QStringLiteral("files")).toInt()));
+            row->setText(2, humanSize(static_cast<qint64>(meta.value(QStringLiteral("bytes")).toDouble())));
+            row->setData(0, Qt::UserRole, name);
+            row->setToolTip(0, QDir::toNativeSeparators(dir.filePath(name)));
+        }
+        const bool has = list->topLevelItemCount() > 0;
+        empty->setVisible(!has);
+        restore->setEnabled(has);
+        remove->setEnabled(has);
+        if (has)
+            list->setCurrentItem(list->topLevelItem(0));
+    };
+
     connect(close, &QPushButton::clicked, &dialog, &QDialog::reject);
+    connect(snapshot, &QPushButton::clicked, &dialog, [this, &dialog] {
+        dialog.accept();
+        snapshotNow();
+    });
     connect(openFolder, &QPushButton::clicked, &dialog, [root] {
         QDesktopServices::openUrl(QUrl::fromLocalFile(root));
+    });
+    connect(remove, &QPushButton::clicked, &dialog, [this, dir, list, &dialog, fill] {
+        QTreeWidgetItem* row = list->currentItem();
+        if (!row)
+            return;
+        const QString name = row->data(0, Qt::UserRole).toString();
+        const auto answer = QMessageBox::question(&dialog, tr("Удалить бекап"),
+                                                  tr("Снимок «%1» будет удалён. Файлы инстанса это не затронет.")
+                                                      .arg(row->text(0)),
+                                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes)
+            return;
+        if (!QDir(dir.filePath(name)).removeRecursively()) {
+            QMessageBox::warning(&dialog, tr("Удалить бекап"),
+                                 tr("Не удалось удалить «%1». Закрой файлы этого снимка и попробуй снова.")
+                                     .arg(row->text(0)));
+            return;
+        }
+        fill();
+        updateBackupsButton();
     });
     connect(restore, &QPushButton::clicked, &dialog, [this, list, &dialog] {
         QTreeWidgetItem* row = list->currentItem();
@@ -1435,7 +1469,85 @@ void BerryPublishPage::openBackups()
         restoreBackup(name);
     });
 
+    fill();
     dialog.exec();
+}
+
+void BerryPublishPage::updateBackupsButton()
+{
+    if (!m_backups)
+        return;
+    const QString root = backupsDir();
+    int count = 0;
+    if (!root.isEmpty()) {
+        const QDir dir(root);
+        const QStringList names = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+        for (const QString& name : names) {
+            if (QFileInfo(dir.filePath(name + QStringLiteral("/instance"))).isDir())
+                ++count;
+        }
+    }
+    m_backups->setText(count > 0 ? tr("Бекапы (%1)").arg(count) : tr("Бекапы"));
+}
+
+void BerryPublishPage::snapshotNow()
+{
+    if (m_publishing || m_developeDir.isEmpty())
+        return;
+    if (m_instance && m_instance->isRunning()) {
+        setStatus(tr("Закрой Minecraft: снимок копирует файлы сборки."), theme::Warn);
+        return;
+    }
+    const QString script = QDir(m_developeDir).filePath(QStringLiteral("push.ps1"));
+    if (!QFileInfo::exists(script)) {
+        setStatus(tr("Не найден develope/push.ps1."), theme::Err);
+        return;
+    }
+
+    m_publishing = true;
+    m_publish->setEnabled(false);
+    if (m_tabs)
+        m_tabs->setCurrentIndex(0);
+    m_log->clear();
+    m_log->show();
+    appendLog(tr("Создаю снимок инстанса…\n"));
+    setStatus(tr("Создаю снимок инстанса…"), theme::Muted);
+
+    auto* process = new QProcess(this);
+    process->setWorkingDirectory(m_developeDir);
+    process->setProcessChannelMode(QProcess::MergedChannels);
+
+    connect(process, &QProcess::readyReadStandardOutput, this, [this, process] {
+        appendLog(QString::fromLocal8Bit(process->readAllStandardOutput()));
+    });
+    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
+        appendLog(process->errorString() + QLatin1Char('\n'));
+        if (error != QProcess::FailedToStart)
+            return;
+        m_publishing = false;
+        refreshSummary();
+        updateBackupsButton();
+        setStatus(tr("Не удалось запустить снимок: %1").arg(process->errorString()), theme::Err);
+    });
+    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, process](int code, QProcess::ExitStatus) {
+                m_publishing = false;
+                refreshSummary();
+                updateBackupsButton();
+                if (code == 0)
+                    setStatus(tr("Снимок готов — откатиться к нему можно в «Бекапах»."), theme::Ok);
+                else
+                    setStatus(tr("Снимок остановился с кодом %1 — смотри лог ниже.").arg(code), theme::Err);
+                process->deleteLater();
+            });
+
+    QStringList args{ QStringLiteral("-NoProfile"), QStringLiteral("-ExecutionPolicy"),
+                      QStringLiteral("Bypass"), QStringLiteral("-File"),
+                      QDir::toNativeSeparators(script), QStringLiteral("-Backup") };
+    if (!m_gameRoot.isEmpty())
+        args << QStringLiteral("-Instance")
+             << QDir::toNativeSeparators(QFileInfo(m_gameRoot).dir().absolutePath());
+    process->start(QStringLiteral("powershell.exe"), args);
 }
 
 void BerryPublishPage::restoreBackup(const QString& name)
@@ -1589,6 +1701,7 @@ void BerryPublishPage::publish()
                     scan();
                     populate();
                     buildPreview();
+                    updateBackupsButton();
                 } else {
                     setStatus(tr("Публикация остановилась с кодом %1 — смотри лог ниже.").arg(code), theme::Err);
                 }

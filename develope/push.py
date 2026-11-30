@@ -20,9 +20,10 @@ existing players get updates through the pack index.
 Before anything is written the instance is snapshotted into develope/backups/:
 mods, configs, packs, emotes and the instance files. Unchanged files are
 shared with the previous snapshot by hard link, so a backup costs seconds and
-only the size of what changed. --list-backups shows the snapshots and
---restore NAME (or push.ps1 -Restore NAME) rolls the instance back; the backup
-dialog of the publish editor drives the same two commands.
+only the size of what changed. --list-backups shows the snapshots; --backup (push.ps1 -Backup) takes one on
+demand and --restore NAME (push.ps1 -Restore NAME) rolls the instance back
+after snapshotting the state it replaces. The publish editor's backup dialog
+drives the same commands.
 
 Secrets live in develope/.env next to this file and are never printed.
 """
@@ -362,7 +363,7 @@ def latest_backup() -> Path | None:
     return dirs[0] if dirs else None
 
 
-def create_backup(instance: Path, selection: Path | None) -> Path | None:
+def create_backup(instance: Path, selection: Path | None, prune: bool = True) -> Path | None:
     """Snapshot the instance before the pack is rewritten.
 
     Publishing copies files out of the instance and removes mods from the pack,
@@ -433,9 +434,12 @@ def create_backup(instance: Path, selection: Path | None) -> Path | None:
     if selection and selection.is_file():
         shutil.copy2(selection, target / "selection.json")
 
-    keep = backup_keep()
-    for old in backup_dirs()[keep:]:
-        shutil.rmtree(old, ignore_errors=True)
+    # A restore snapshot must not delete the very backup it is about to read,
+    # so it is added without pruning; the next publish trims the list.
+    if prune:
+        keep = backup_keep()
+        for old in backup_dirs()[keep:]:
+            shutil.rmtree(old, ignore_errors=True)
 
     print(f"Бекап инстанса: {target} ({files} файлов, {total / 1048576:.1f} МБ)", flush=True)
     return target
@@ -449,6 +453,10 @@ def restore_backup(name: str, instance: Path) -> int:
         raise SystemExit(f"Бекап не найден: {BACKUP_ROOT / name}")
     if not (instance / "instance.cfg").is_file():
         raise SystemExit(f"Инстанс не найден: {instance}")
+
+    # Make the restore itself undoable: the state that is about to be replaced
+    # becomes a snapshot too.
+    create_backup(instance, None, prune=False)
 
     restored = 0
     for item in sorted(source.rglob("*")):
@@ -496,7 +504,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Publish the BerryTrip instance")
     parser.add_argument("--selection", type=Path, help="JSON written by the publish editor")
     parser.add_argument("--restore", metavar="NAME", help="Restore the instance from a backup")
-    parser.add_argument("--instance", type=Path, help="Instance folder to restore into")
+    parser.add_argument("--backup", action="store_true", help="Snapshot the instance and exit")
+    parser.add_argument("--instance", type=Path, help="Instance folder to snapshot or restore")
     parser.add_argument("--list-backups", action="store_true", help="List instance backups")
     args = parser.parse_args()
 
@@ -517,6 +526,8 @@ def main() -> int:
         instance = args.instance.expanduser()
     if args.restore:
         return restore_backup(args.restore, instance)
+    if args.backup:
+        return 0 if create_backup(instance, args.selection) else 1
     if not (pack_root / "pack.toml").is_file():
         raise SystemExit(f"PACKWIZ_DIR не похож на пак: {pack_root}")
     if not (instance / "instance.cfg").is_file():

@@ -109,6 +109,8 @@ class BerryPublishPage : public QWidget, public BasePage {
     void publish();
     void openBackups();
     void restoreBackup(const QString& name);
+    void snapshotNow();
+    void updateBackupsButton();
 
     /// Selection memory: the category switches and every file the author
     /// ticked or unticked are kept in develope/.publish-state.json, so the
@@ -157,6 +159,7 @@ class BerryPublishPage : public QWidget, public BasePage {
     QPlainTextEdit* m_log = nullptr;
     QCheckBox* m_confirm = nullptr;
     QPushButton* m_publish = nullptr;
+    QPushButton* m_backups = nullptr;
     QPushButton* m_all = nullptr;
     QPushButton* m_none = nullptr;
     bool m_populating = false;
