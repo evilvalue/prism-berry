@@ -203,6 +203,12 @@ class Panel : public QWidget {
     QString m_updatePageUrl;
     bool m_updateReady = false;
     bool m_updateCanAuto = false;
+    /// The player asked to install while the game was running. Installing
+    /// would quit the launcher and could end the game with it, so the update
+    /// is applied the moment the game exits instead of being refused.
+    bool m_installPending = false;
+    QTimer* m_updateTimer = nullptr;
+    qint64 m_lastUpdateCheck = 0;
 };
 
 /// Hides Prism's instance manager and puts the BerryTrip UI in its place.

@@ -22,6 +22,7 @@
 #include <QNetworkRequest>
 #include <QProcess>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QVersionNumber>
 
 #include "berry/BerryConfig.h"
@@ -61,15 +62,27 @@ bool Updater::isNewer(const QString& candidate, const QString& current)
 
 void Updater::check()
 {
-    if (m_checkReply || m_downloading)
+    // Both the API request and the fallback version request count as a check:
+    // without this flag a second call could start while the fallback is in
+    // flight and the two answers would race for the banner.
+    if (m_checking || m_downloading)
         return;
+    m_checking = true;
 
-    m_installerReady = false;
-    m_installerPath.clear();
+    // A verified installer already on disk stays usable: re-checking every
+    // three hours used to forget it, so the banner said "Установить" while
+    // install() answered "Установщик ещё не скачан".
+    if (!m_installerReady || !QFileInfo::exists(m_installerPath)) {
+        m_installerReady = false;
+        m_installerPath.clear();
+    }
     m_installerUrl.clear();
     m_digest.clear();
     m_expectedSize = -1;
     m_fallbackTried = false;
+    m_version.clear();
+    m_notes.clear();
+    m_releasePage.clear();
 
     QNetworkRequest request(QUrl(QString::fromLatin1(ReleasesApi)));
     request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("BerryTrip/") + Config::version());
@@ -102,6 +115,7 @@ void Updater::handleCheckReply(QNetworkReply* reply)
             fallbackCheck();
             return;
         }
+        m_checking = false;
         emit checkFailed(status > 0 ? tr("GitHub ответил HTTP %1.").arg(status) : networkError);
         return;
     }
@@ -109,12 +123,14 @@ void Updater::handleCheckReply(QNetworkReply* reply)
     const QJsonObject release = QJsonDocument::fromJson(body).object();
     const QString tag = release.value(QStringLiteral("tag_name")).toString();
     if (tag.isEmpty()) {
+        m_checking = false;
         emit checkFailed(tr("В ответе GitHub нет номера версии."));
         return;
     }
 
     const QString latest = normalizedVersion(tag);
     if (!isNewer(latest, Config::version())) {
+        m_checking = false;
         emit upToDate(Config::version());
         return;
     }
@@ -147,6 +163,7 @@ void Updater::handleCheckReply(QNetworkReply* reply)
     m_installerUrl = installerUrl;
     m_digest = digest;
     m_expectedSize = size;
+    m_checking = false;
 
     emit available(m_version, m_notes, m_releasePage, m_installerUrl, m_digest, m_expectedSize);
 }
@@ -163,17 +180,20 @@ void Updater::fallbackCheck()
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray body = reply->readAll().trimmed();
         const auto error = reply->error();
+        const QString networkError = reply->errorString();
         reply->deleteLater();
 
         if (error != QNetworkReply::NoError || status != 200 || body.isEmpty()) {
-            emit checkFailed(status > 0 ? tr("GitHub ответил HTTP %1.").arg(status) : error == QNetworkReply::NoError
-                                                                                     ? tr("Не удалось проверить обновление.")
-                                                                                     : tr("GitHub недоступен: %1").arg(reply->errorString()));
+            m_checking = false;
+            emit checkFailed(status > 0 ? tr("GitHub ответил HTTP %1.").arg(status)
+                                        : error != QNetworkReply::NoError ? tr("GitHub недоступен: %1").arg(networkError)
+                                                                          : tr("Не удалось проверить обновление."));
             return;
         }
 
         const QString latest = normalizedVersion(QString::fromUtf8(body));
         if (!isNewer(latest, Config::version())) {
+            m_checking = false;
             emit upToDate(Config::version());
             return;
         }
@@ -184,6 +204,7 @@ void Updater::fallbackCheck()
         m_installerUrl = QUrl(QString::fromLatin1(ReleasesLatest) + QStringLiteral("BerryTrip-Setup.exe"));
         m_digest.clear();
         m_expectedSize = -1;
+        m_checking = false;
         emit available(m_version, m_notes, m_releasePage, m_installerUrl, m_digest, m_expectedSize);
     });
 }
@@ -193,6 +214,12 @@ void Updater::download()
     if (m_downloading || m_installerUrl.isEmpty())
         return;
 
+    m_downloadAttempt = 0;
+    beginDownload();
+}
+
+void Updater::beginDownload()
+{
     const QString fileName = QFileInfo(m_installerUrl.path()).fileName();
     if (fileName.isEmpty() || !fileName.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive)) {
         emit failed(tr("У релиза нет установщика для автообновления."));
@@ -223,8 +250,10 @@ void Updater::download()
         return;
     }
 
+    m_installerReady = false;
     m_downloading = true;
-    emit downloading(m_version);
+    if (m_downloadAttempt == 0)
+        emit downloading(m_version);
 
     QNetworkRequest request(m_installerUrl);
     request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("BerryTrip/") + Config::version());
@@ -276,6 +305,19 @@ void Updater::handleDownloadReply(QNetworkReply* reply)
     reply->deleteLater();
 
     if (error != QNetworkReply::NoError || (status != 0 && status != 200)) {
+        // A dropped connection or a 5xx from the CDN is worth another try:
+        // the player is usually in game and a failed background download
+        // means the banner silently says "Повторить" until they notice it.
+        const bool retryable = (error != QNetworkReply::NoError || status >= 500 || status == 429) && m_downloadAttempt < 2;
+        if (retryable) {
+            ++m_downloadAttempt;
+            m_downloading = true;
+            QTimer::singleShot(2000, this, [this] {
+                if (m_downloading)
+                    beginDownload();
+            });
+            return;
+        }
         failDownload(status > 0 ? tr("Скачивание не удалось: HTTP %1.").arg(status) : networkError);
         return;
     }
@@ -332,6 +374,9 @@ bool Updater::install(QString* error)
             *error = tr("Не удалось запустить установщик обновления.");
         return false;
     }
+    // One installer run per download: a second click must not start another
+    // wizard while the first one is replacing files.
+    m_installerReady = false;
     return true;
 }
 

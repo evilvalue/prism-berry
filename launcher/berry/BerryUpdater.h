@@ -42,6 +42,7 @@ class Updater : public QObject {
     bool install(QString* error);
 
     bool isDownloading() const { return m_downloading; }
+    bool isChecking() const { return m_checking; }
     bool hasInstaller() const { return m_installerReady; }
     QString version() const { return m_version; }
     QString installerPath() const { return m_installerPath; }
@@ -61,6 +62,9 @@ class Updater : public QObject {
 
    private:
     void handleCheckReply(QNetworkReply* reply);
+    /// Opens the installer file and issues the request; split out so a dropped
+    /// connection can be retried without going through check() again.
+    void beginDownload();
     /// GitHub's API is rate limited per IP, and several players can share one
     /// address. When it refuses, the version file published with every release
     /// is read through the plain /releases/latest/download/ path instead.
@@ -84,6 +88,8 @@ class Updater : public QObject {
     bool m_downloading = false;
     bool m_installerReady = false;
     bool m_fallbackTried = false;
+    bool m_checking = false;
+    int m_downloadAttempt = 0;
 };
 
 }  // namespace berry

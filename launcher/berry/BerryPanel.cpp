@@ -13,6 +13,7 @@
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
+#include <QDateTime>
 #include <QClipboard>
 #include <QComboBox>
 #include <QCoreApplication>
@@ -1416,12 +1417,27 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
 
     connect(m_instance, &BaseInstance::runningStatusChanged, this, [this] {
         refreshLaunch();
-        if (!m_instance->isRunning()) {
-            // The game holds mod jars and configs open; the update could not
-            // write them while it was running.
-            if (!m_syncFinished)
-                startSync();
+        if (m_instance->isRunning())
+            return;
+
+        // The game holds mod jars and configs open; the update could not
+        // write them while it was running.
+        if (!m_syncFinished)
+            startSync();
+
+        // A launcher update requested during the game is applied now: the
+        // launcher is about to be restarted anyway, and the player already
+        // chose to install it.
+        if (m_installPending && m_updateReady) {
+            m_installPending = false;
+            installUpdate();
+            return;
         }
+        // Coming back from a session is the natural moment to look for a new
+        // build, but not on every quick restart: keep it to one check a minute.
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (autoUpdateWanted() && now - m_lastUpdateCheck > 60 * 1000)
+            checkUpdates();
     });
 
     m_pollTimer = new QTimer(this);
@@ -1469,12 +1485,16 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
             m_aboutStatus->setText(tr("Проверяю обновления…"));
     });
     connect(m_updater, &Updater::upToDate, this, [this](const QString& version) {
+        m_updateReady = false;
+        m_updateCanAuto = false;
+        m_installPending = false;
+        m_updateVersion.clear();
+        m_updatePageUrl.clear();
         if (m_updateBanner)
             m_updateBanner->hide();
         if (m_aboutUpdate)
             m_aboutUpdate->hide();
-                    m_updateReady = false;
-            if (m_aboutStatus) {
+        if (m_aboutStatus) {
             m_aboutStatus->setText(tr("Установлена последняя версия: %1").arg(version));
             m_aboutStatus->setStyleSheet(QStringLiteral("color:%1;").arg(theme::Ok.name()));
         }
@@ -1482,10 +1502,30 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
     connect(m_updater, &Updater::available, this,
             [this](const QString& version, const QString&, const QUrl& releasePage, const QUrl& installerUrl,
                    const QString&, qint64) {
+                // A check that runs again after the installer was fetched
+                // used to reset the banner to "Скачать" even though the file
+                // was verified and waiting on disk. Keep that state.
+                const bool alreadyReady = m_updateReady && m_updateVersion == version;
                 m_updateVersion = version;
                 m_updatePageUrl = releasePage.toString();
-                m_updateCanAuto = !installerUrl.isEmpty();
-                m_updateReady = false;
+                m_updateCanAuto = !installerUrl.isEmpty() || alreadyReady;
+                if (!alreadyReady)
+                    m_updateReady = false;
+                if (alreadyReady) {
+                    if (m_updateBanner) {
+                        m_updateBanner->show();
+                        m_updateText->setText(tr("Обновление %1 загружено и проверено.").arg(version));
+                        m_updateButton->setText(tr("Установить"));
+                        m_updateButton->setEnabled(true);
+                        m_updateProgress->hide();
+                    }
+                    if (m_aboutUpdate) {
+                        m_aboutUpdate->setText(tr("Перезапустить и установить"));
+                        m_aboutUpdate->setEnabled(true);
+                        m_aboutUpdate->show();
+                    }
+                    return;
+                }
                 if (m_updateBanner) {
                     m_updateBanner->show();
                     m_updateText->setText(tr("Доступно обновление BerryTrip %1.").arg(version));
@@ -1511,6 +1551,15 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
                     m_updater->download();
             });
     connect(m_updater, &Updater::checkFailed, this, [this](const QString& error) {
+        // A failed check must not throw away an installer that is already
+        // downloaded and verified.
+        if (m_updateReady) {
+            if (m_aboutStatus) {
+                m_aboutStatus->setText(tr("Обновление %1 уже скачано — можно установить.").arg(m_updateVersion));
+                m_aboutStatus->setStyleSheet(QStringLiteral("color:%1;").arg(theme::Warn.name()));
+            }
+            return;
+        }
         if (m_updateBanner)
             m_updateBanner->hide();
         if (m_aboutUpdate)
@@ -1562,6 +1611,7 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
             m_aboutStatus->setText(tr("Обновление %1 скачано и проверено.").arg(m_updateVersion));
     });
     connect(m_updater, &Updater::failed, this, [this](const QString& error) {
+        m_updateReady = false;
         if (m_updateBanner) {
             m_updateBanner->show();
             m_updateText->setText(error);
@@ -1576,6 +1626,15 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
     });
 
     QTimer::singleShot(6000, this, [this] { checkUpdates(); });
+
+    // Automatic check: a launcher left open for days still notices a release.
+    m_updateTimer = new QTimer(this);
+    m_updateTimer->setInterval(3 * 60 * 60 * 1000);
+    connect(m_updateTimer, &QTimer::timeout, this, [this] {
+        if (autoUpdateWanted())
+            checkUpdates();
+    });
+    m_updateTimer->start();
 }
 
 QWidget* Panel::page(QWidget* content)
@@ -3065,8 +3124,16 @@ bool Panel::autoUpdateWanted() const
 
 void Panel::checkUpdates()
 {
-    if (!m_updater || m_updater->isDownloading())
+    if (!m_updater)
         return;
+    if (m_updater->isDownloading()) {
+        if (m_aboutStatus)
+            m_aboutStatus->setText(tr("Скачиваю обновление…"));
+        return;
+    }
+    if (m_updater->isChecking())
+        return;
+    m_lastUpdateCheck = QDateTime::currentMSecsSinceEpoch();
     if (m_aboutStatus) {
         m_aboutStatus->setText(tr("Проверяю обновления…"));
         m_aboutStatus->setStyleSheet(QStringLiteral("color:%1;").arg(theme::Dim.name()));
@@ -3081,7 +3148,11 @@ void Panel::installUpdate()
 
     if (m_updateReady) {
         if (m_instance && m_instance->isRunning()) {
-            const QString message = tr("Сначала закрой Minecraft — обновление заменит файлы лаунчера.");
+            // Do not lose the click: installing quits the launcher, and a
+            // launcher exit can take the game down with it, so apply it when
+            // the game closes instead.
+            m_installPending = true;
+            const QString message = tr("Обновление установится, как только закроешь Minecraft.");
             if (m_updateText)
                 m_updateText->setText(message);
             if (m_aboutStatus)
@@ -3092,6 +3163,7 @@ void Panel::installUpdate()
         if (m_sync && m_sync->isRunning())
             m_sync->abort();
         QString error;
+        m_installPending = false;
         if (!m_updater->install(&error)) {
             if (m_updateText)
                 m_updateText->setText(error);
