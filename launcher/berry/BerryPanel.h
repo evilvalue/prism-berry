@@ -197,6 +197,8 @@ class Panel : public QWidget {
     QPushButton* m_updateButton = nullptr;
     QProgressBar* m_updateProgress = nullptr;
     QPushButton* m_aboutUpdate = nullptr;
+    QCheckBox* m_autoUpdate = nullptr;
+    bool autoUpdateWanted() const;
     QString m_updateVersion;
     QString m_updatePageUrl;
     bool m_updateReady = false;

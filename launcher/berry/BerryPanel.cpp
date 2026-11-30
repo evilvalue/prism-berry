@@ -1499,9 +1499,16 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
                     m_aboutUpdate->show();
                 }
                 if (m_aboutStatus) {
-                    m_aboutStatus->setText(tr("Доступна версия %1 — нажми «Скачать обновление».").arg(version));
+                    m_aboutStatus->setText(m_updateCanAuto && autoUpdateWanted()
+                                                   ? tr("Доступна версия %1 — скачиваю в фоне…").arg(version)
+                                                   : tr("Доступна версия %1 — нажми «Скачать обновление».").arg(version));
                     m_aboutStatus->setStyleSheet(QStringLiteral("color:%1;").arg(theme::AccentHi.name()));
                 }
+                // Background update: fetch the installer as soon as it is known
+                // to exist. Installing still needs one click, so nothing starts
+                // behind the player's back.
+                if (m_updateCanAuto && autoUpdateWanted() && m_updater && !m_updater->isDownloading() && !m_updateReady)
+                    m_updater->download();
             });
     connect(m_updater, &Updater::checkFailed, this, [this](const QString& error) {
         if (m_updateBanner)
@@ -2502,6 +2509,20 @@ QWidget* Panel::buildAbout()
     m_aboutUpdate->hide();
     connect(m_aboutUpdate, &QPushButton::clicked, this, &Panel::installUpdate);
     updateLayout->addWidget(m_aboutUpdate, 0, Qt::AlignLeft);
+    m_autoUpdate = new QCheckBox(tr("Обновляться автоматически"), updateCard);
+    m_autoUpdate->setChecked(autoUpdateWanted());
+    m_autoUpdate->setToolTip(tr("Лаунчер сам проверяет и скачивает обновление в фоне. "
+                               "Установка — по кнопке, игра при этом не прерывается."));
+    connect(m_autoUpdate, &QCheckBox::toggled, this, [this](bool on) {
+        if (m_instance && m_instance->settings())
+            m_instance->settings()->set(QStringLiteral("BerryAutoUpdate"), on);
+        if (on && m_updateCanAuto && !m_updateReady && m_updater && !m_updater->isDownloading()) {
+            if (m_aboutStatus)
+                m_aboutStatus->setText(tr("Скачиваю обновление в фоне…"));
+            m_updater->download();
+        }
+    });
+    updateLayout->addWidget(m_autoUpdate, 0, Qt::AlignLeft);
     m_aboutStatus = textLabel(QString(), 12, QFont::Normal, theme::Dim, updateCard);
     updateLayout->addWidget(m_aboutStatus);
     right->addWidget(updateCard);
@@ -3033,6 +3054,15 @@ void Panel::refreshDiagnostics()
     for (int i = 0; i < m_diagValues.size() && i < values.size(); ++i)
         m_diagValues.at(i)->setText(values.at(i));
 }
+bool Panel::autoUpdateWanted() const
+{
+    // On by default: players who never open the settings still get updates.
+    if (!m_instance || !m_instance->settings())
+        return true;
+    const QVariant value = m_instance->settings()->get(QStringLiteral("BerryAutoUpdate"));
+    return value.isNull() ? true : value.toBool();
+}
+
 void Panel::checkUpdates()
 {
     if (!m_updater || m_updater->isDownloading())

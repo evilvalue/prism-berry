@@ -1,4 +1,4 @@
-; BerryTrip Launcher installer (per-user, no admin, no downloads).
+﻿; BerryTrip Launcher installer (per-user, no admin, no downloads).
 ; Build: makensis /DAPP_VERSION=0.3.0 berrytrip.nsi
 Unicode true
 !include "MUI2.nsh"
