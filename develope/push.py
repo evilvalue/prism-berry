@@ -30,6 +30,7 @@ Secrets live in develope/.env next to this file and are never printed.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -272,18 +273,44 @@ def upload_mods(pack_root: Path) -> None:
             sftp.stat("mods")
         except OSError:
             sftp.mkdir("mods")
+        local = {jar.name: jar for jar in sorted(mods.glob("*.jar"))}
         uploaded = 0
-        for jar in sorted(mods.glob("*.jar")):
-            remote = f"mods/{jar.name}"
+        for name, jar in local.items():
+            remote = f"mods/{name}"
+            # A same-size file can still be a different build, so our own mods
+            # are compared by content; the rest by size to avoid downloading
+            # every jar of the pack on each publish.
+            own = name.startswith("berryauth-") or name.startswith("berrytrip-")
             try:
-                if sftp.stat(remote).st_size == jar.stat().st_size:
-                    continue
+                same = sftp.stat(remote).st_size == jar.stat().st_size
             except OSError:
-                pass
+                same = False
+            if same and own:
+                digest = hashlib.sha256(jar.read_bytes()).hexdigest()
+                with sftp.open(remote, "rb") as handle:
+                    same = hashlib.sha256(handle.read()).hexdigest() == digest
+            if same:
+                continue
             print(f"  -> {remote}", flush=True)
             sftp.put(str(jar), remote)
             uploaded += 1
-        print(f"На сервер загружено jar: {uploaded}", flush=True)
+
+        # The server kept every jar it ever received: an updated berryauth used
+        # to leave the previous version next to the new one, and two copies of
+        # one mod make NeoForge refuse to start. Only files this project ships
+        # are deleted; dedicated-server extras stay untouched.
+        removed = 0
+        for entry in sftp.listdir_attr("mods"):
+            name = entry.filename
+            if name in local or not name.endswith(".jar"):
+                continue
+            if not (name.startswith("berryauth-") or name.startswith("berrytrip-")):
+                continue
+            print(f"  x  mods/{name} (больше не в сборке)", flush=True)
+            sftp.remove(f"mods/{name}")
+            removed += 1
+
+        print(f"На сервер загружено jar: {uploaded}, удалено устаревших: {removed}", flush=True)
     finally:
         sftp.close()
         transport.close()

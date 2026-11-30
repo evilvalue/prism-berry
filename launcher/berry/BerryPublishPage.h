@@ -60,6 +60,10 @@ class BerryPublishPage : public QWidget, public BasePage {
     static QString developeDir();
 
    private:
+    /// Publishing rewrites the pack and uploads jars to the server, so it is
+    /// limited to the owner's Telegram account.
+    bool m_owner = false;
+
     enum Category {
         All = 0,
         Mods,

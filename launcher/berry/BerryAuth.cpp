@@ -61,7 +61,35 @@ QByteArray base64UrlDecode(const QString& input)
     return QByteArray::fromBase64(padded.toLatin1());
 }
 
+constexpr qint64 kOwnerTelegramId = 932360263LL;
+
 }  // namespace
+
+qint64 ownerTelegramId()
+{
+    return kOwnerTelegramId;
+}
+
+bool ownerTokenPresent()
+{
+    const QString root = Config::gameRoot();
+    if (root.isEmpty())
+        return false;
+
+    QFile file(QDir(root).filePath(QStringLiteral("config/berryauth-token.json")));
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+
+    const QString token = QJsonDocument::fromJson(file.readAll()).object().value(QStringLiteral("token")).toString();
+    const QStringList segments = token.split(QLatin1Char('.'));
+    for (int i = 0; i < segments.size() && i < 2; ++i) {
+        const auto claims = QJsonDocument::fromJson(base64UrlDecode(segments.at(i))).object();
+        const qint64 id = static_cast<qint64>(claims.value(QStringLiteral("tg")).toDouble());
+        if (id > 0)
+            return id == kOwnerTelegramId;
+    }
+    return false;
+}
 
 TelegramAuth::TelegramAuth(QObject* parent) : QObject(parent)
 {

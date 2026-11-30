@@ -50,6 +50,8 @@
 
 #include <algorithm>
 
+#include "berry/BerryAuth.h"
+
 namespace berry {
 
 namespace {
@@ -196,6 +198,7 @@ BerryPublishPage::BerryPublishPage(MinecraftInstance* instance, QWidget* parent)
     : QWidget(parent), m_instance(instance), m_gameRoot(instance ? instance->gameRoot() : QString())
 {
     m_developeDir = developeDir();
+    m_owner = berry::ownerTokenPresent();
     m_packRoot = envValue(m_developeDir, QStringLiteral("PACKWIZ_DIR"));
     if (m_packRoot.isEmpty() && !m_gameRoot.isEmpty())
         m_packRoot = QDir(m_gameRoot).filePath(QStringLiteral("packwiz"));
@@ -226,8 +229,9 @@ bool BerryPublishPage::apply()
 
 bool BerryPublishPage::shouldDisplay() const
 {
-    // Only a checkout with the publishing script gets this page at all.
-    return !m_developeDir.isEmpty();
+    // Only the owner's account on a checkout with the publishing script gets
+    // this page: publishing pushes the pack and uploads jars to the server.
+    return m_owner && !m_developeDir.isEmpty();
 }
 
 void BerryPublishPage::openedImpl()
@@ -491,7 +495,12 @@ void BerryPublishPage::buildUi()
     console->setFixedHeight(34);
     console->setToolTip(tr("Команды packwiz в папке сборки: скачать мод, обновить пак."));
     connect(console, &QPushButton::clicked, this, [this] {
-        // Opened from the developer's own instance editor, so no extra gate.
+        // The page itself is owner-only; keep the check here as well so the
+        // console cannot be reached from a build where the page was forced open.
+        if (!m_owner) {
+            setStatus(tr("Консоль открывается только с аккаунта владельца сборки."), theme::Warn);
+            return;
+        }
         DevConsole window(m_developeDir, m_packRoot, this);
         window.exec();
     });
@@ -1055,7 +1064,7 @@ void BerryPublishPage::refreshSummary()
     }
 
     const bool blocked = removedMods > 0 && !m_confirm->isChecked();
-    m_publish->setEnabled(selected > 0 && !blocked && !m_publishing && !m_developeDir.isEmpty());
+    m_publish->setEnabled(selected > 0 && !blocked && !m_publishing && m_owner && !m_developeDir.isEmpty());
     m_publish->setText(tr("Опубликовать (%1)").arg(selected));
     m_publish->setToolTip(tr("develope/push.ps1: обновит пак, архивы новой установки и сервер"));
 }
@@ -1524,6 +1533,10 @@ void BerryPublishPage::restoreBackup(const QString& name)
 
 void BerryPublishPage::publish()
 {
+    if (!m_owner) {
+        setStatus(tr("Публикация доступна только аккаунту владельца сборки."), theme::Warn);
+        return;
+    }
     if (m_publishing || m_developeDir.isEmpty())
         return;
 

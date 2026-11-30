@@ -20,6 +20,14 @@ class QNetworkReply;
 
 namespace berry {
 
+/// Telegram id of the build owner. Only this account may open the build editor's
+/// publishing page and the packwiz console; the check is local (the signed token
+/// carries the id), so it does not depend on the server being reachable.
+qint64 ownerTelegramId();
+
+/// True when the saved login token belongs to the owner's Telegram account.
+bool ownerTokenPresent();
+
 /// Login through the Telegram bot, with no Microsoft account involved.
 ///
 /// The launcher posts only the nick to the berryauth server, the server returns

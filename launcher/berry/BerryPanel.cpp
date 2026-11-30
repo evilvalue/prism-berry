@@ -2798,8 +2798,7 @@ void Panel::openEditor()
 
 void Panel::openDevConsole()
 {
-    static constexpr qint64 OwnerTelegramId = 932360263LL;
-    if (!m_auth || m_auth->telegramId() != OwnerTelegramId) {
+    if (!berry::ownerTokenPresent()) {
         if (m_devStatus)
             m_devStatus->setText(tr("Консоль открывается только с аккаунта владельца сборки."));
         return;
