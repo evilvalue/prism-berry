@@ -34,6 +34,7 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMap>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProcess>
@@ -202,6 +203,7 @@ BerryPublishPage::BerryPublishPage(MinecraftInstance* instance, QWidget* parent)
     m_packRoot = envValue(m_developeDir, QStringLiteral("PACKWIZ_DIR"));
     if (m_packRoot.isEmpty() && !m_gameRoot.isEmpty())
         m_packRoot = QDir(m_gameRoot).filePath(QStringLiteral("packwiz"));
+    m_publishRoot = envValue(m_developeDir, QStringLiteral("PUBLISH_DIR"));
 
     loadState();
 
@@ -408,11 +410,13 @@ void BerryPublishPage::buildUi()
     root->setContentsMargins(0, 8, 0, 8);
     root->setSpacing(10);
 
-    auto* intro = new QLabel(tr("Собирает обновление из этого инстанса. Моды с Modrinth и CurseForge игроки "
-                                 "скачивают сами; конфиги, ресурспаки, шейдеры и эмоции уходят в пак и в архивы "
-                                 "новых установок; локальные jar дополнительно загружаются на сервер.\n"
-                                 "Галочки и исключения запоминаются в develope/.publish-state.json, "
-                                 "а перед каждой публикацией создаётся бекап инстанса."),
+    auto* intro = new QLabel(tr("Этот инстанс — твой личный. В сборку для игроков попадает только отдельная "
+                                 "папка публикации (PUBLISH_DIR в develope/.env), поэтому твои конфиги не уезжают "
+                                 "к другим. Моды с Modrinth и CurseForge игроки скачивают сами; локальные jar "
+                                 "дополнительно загружаются на сервер.\n"
+                                 "Список собран по папкам: галочка на папке отмечает все файлы в ней. "
+                                 "Галочки запоминаются в develope/.publish-state.json, перед каждой публикацией "
+                                 "создаётся бекап инстанса."),
                              this);
     intro->setWordWrap(true);
     intro->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
@@ -519,7 +523,12 @@ void BerryPublishPage::buildUi()
         if (m_populating || column != 0 || !row)
             return;
         const int index = row->data(0, Qt::UserRole).toInt();
-        if (index < 0 || index >= m_items.size())
+        if (index < 0) {
+            // A folder heading: one tick covers every file inside it.
+            setGroupSelected(row, row->checkState(0) == Qt::Checked);
+            return;
+        }
+        if (index >= m_items.size())
             return;
         Item& item = m_items[index];
         if (item.locked)
@@ -529,6 +538,17 @@ void BerryPublishPage::buildUi()
             m_overrides.remove(item.relPath);
         else
             m_overrides.insert(item.relPath, item.selected);
+        // Keep the folder tick in step with its children.
+        if (QTreeWidgetItem* group = row->parent()) {
+            int total = group->childCount();
+            int chosen = 0;
+            for (int i = 0; i < total; ++i)
+                if (group->child(i)->checkState(0) == Qt::Checked)
+                    ++chosen;
+            m_populating = true;
+            group->setCheckState(0, chosen == 0 ? Qt::Unchecked : chosen == total ? Qt::Checked : Qt::PartiallyChecked);
+            m_populating = false;
+        }
         saveState();
         refreshSummary();
     });
@@ -579,6 +599,16 @@ QWidget* BerryPublishPage::buildFilesPage()
     auto* pushLabel = new QLabel(tr("Пушить:"), page);
     pushLabel->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
     pushRow->addWidget(pushLabel);
+    auto* personal = new QCheckBox(tr("показать мои личные"), page);
+    personal->setToolTip(tr("Конфиги из твоего инстанса, которых нет в сборке. Видны только здесь и никуда не уходят, "
+                            "пока ты не отметишь их галочкой."));
+    personal->setChecked(false);
+    connect(personal, &QCheckBox::toggled, this, [this] {
+        populate();
+        buildPreview();
+    });
+    m_personal = personal;
+
     const QList<QPair<QString, Category>> switches = {
         { tr("моды"), Mods },           { tr("ресурспаки"), ResourcePacks },
         { tr("шейдеры"), Shaders },    { tr("конфиги"), Configs },
@@ -596,6 +626,8 @@ QWidget* BerryPublishPage::buildFilesPage()
         m_categoryChecks.insert(static_cast<int>(category), box);
         pushRow->addWidget(box);
     }
+    pushRow->addSpacing(10);
+    pushRow->addWidget(personal);
     pushRow->addStretch(1);
     layout->addLayout(pushRow);
 
@@ -613,15 +645,19 @@ QWidget* BerryPublishPage::buildFilesPage()
     m_tree = new QTreeWidget(page);
     m_tree->setColumnCount(4);
     m_tree->setHeaderLabels({ tr("Файл"), tr("Источник"), tr("Размер / сторона"), tr("Путь") });
-    m_tree->setRootIsDecorated(false);
+    m_tree->setRootIsDecorated(true);
     m_tree->setUniformRowHeights(true);
     m_tree->setAlternatingRowColors(true);
     m_tree->setSelectionMode(QAbstractItemView::SingleSelection);
     m_tree->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    m_tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    m_tree->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    m_tree->header()->setSectionResizeMode(3, QHeaderView::Stretch);
+    // Every column is draggable: the author resizes the table to whatever he
+    // is looking at instead of living with fixed proportions.
+    m_tree->header()->setSectionResizeMode(QHeaderView::Interactive);
+    m_tree->header()->setStretchLastSection(true);
+    m_tree->header()->resizeSection(0, 320);
+    m_tree->header()->resizeSection(1, 170);
+    m_tree->header()->resizeSection(2, 190);
+    m_tree->setColumnWidth(3, 300);
     layout->addWidget(m_tree, 1);
 
     m_details = new QLabel(page);
@@ -802,25 +838,41 @@ void BerryPublishPage::scanMods()
 void BerryPublishPage::scanResources()
 {
     const QDir game(m_gameRoot);
-    const QDir pack(m_packRoot);
+    const bool hasPublishDir = !m_publishRoot.isEmpty() && QFileInfo::exists(m_publishRoot);
+    const QDir published(m_publishRoot);
 
     auto scanFolder = [&](const QString& folder, Category category) {
-        const QDir dir(game.filePath(folder));
-        const QStringList files = dir.entryList({ QStringLiteral("*.zip") }, QDir::Files, QDir::Name);
-        for (const QString& name : files) {
-            Item item;
-            item.category = category;
-            item.name = QFileInfo(name).completeBaseName();
-            item.relPath = folder + QLatin1Char('/') + name;
-            item.size = QFileInfo(dir.filePath(name)).size();
-            const bool inPack = QFileInfo(pack.filePath(folder + QLatin1Char('/') + name)).exists();
-            item.source = inPack ? tr("В паке") : tr("Инстанс");
-            item.autoDownload = inPack;
-            item.local = !inPack;
-            item.selected = true;
-            item.meta = humanSize(item.size);
-            addItem(item);
-        }
+        auto add = [&](const QDir& base, bool personal) {
+            const QDir dir(base.filePath(folder));
+            const QStringList files = dir.entryList({ QStringLiteral("*.zip") }, QDir::Files, QDir::Name);
+            for (const QString& name : files) {
+                const QString rel = folder + QLatin1Char('/') + name;
+                if (personal && hasPublishDir && QFileInfo::exists(published.filePath(rel)))
+                    continue;
+                Item item;
+                item.category = category;
+                item.name = QFileInfo(name).completeBaseName();
+                item.relPath = rel;
+                item.size = QFileInfo(dir.filePath(name)).size();
+                bool openToAll = true;
+                if (personal) {
+                    item.source = tr("Твой личный");
+                    item.meta = tr("останется у тебя");
+                    item.local = true;
+                    item.selected = false;
+                    openToAll = false;
+                } else {
+                    item.source = tr("В сборке");
+                    item.meta = humanSize(item.size) + tr(" · скачают все");
+                    item.selected = true;
+                }
+                item.autoDownload = openToAll;
+                addItem(item);
+            }
+        };
+        add(hasPublishDir ? published : game, false);
+        if (hasPublishDir)
+            add(game, true);
     };
 
     scanFolder(QStringLiteral("resourcepacks"), ResourcePacks);
@@ -830,10 +882,17 @@ void BerryPublishPage::scanResources()
 void BerryPublishPage::scanConfigs()
 {
     const QDir game(m_gameRoot);
-    for (const QString& folder : { QStringLiteral("config"), QStringLiteral("defaultconfigs") }) {
-        const QString root = game.filePath(folder);
+    const QDir published(m_publishRoot);
+    const bool hasPublishDir = !m_publishRoot.isEmpty() && published.exists();
+
+    // Two sources, never mixed: the published folder is what players get, and
+    // the author's own instance is his private copy of the same configs. Only
+    // a file he ticks moves from "personal" to "published".
+    auto scanSource = [&](const QString& folder, bool personal) {
+        const QDir base = personal ? game : (hasPublishDir ? published : game);
+        const QString root = base.filePath(folder);
         if (!QFileInfo::exists(root))
-            continue;
+            return;
         QDirIterator it(root, QDir::Files, QDirIterator::Subdirectories);
         while (it.hasNext()) {
             const QString path = it.next();
@@ -841,42 +900,77 @@ void BerryPublishPage::scanConfigs()
             if (isHiddenPath(rel) || isSecretPath(rel) || rel.endsWith(QStringLiteral(".pw.toml")) ||
                 rel.endsWith(QStringLiteral(".new")))
                 continue;
+            if (personal) {
+                // Already published: the published copy is the one that leaves.
+                if (hasPublishDir && QFileInfo::exists(published.filePath(rel)))
+                    continue;
+            }
+
             Item item;
             item.category = Configs;
             item.name = QDir(root).relativeFilePath(path);
             item.relPath = rel;
-            item.source = tr("Инстанс");
             item.size = QFileInfo(path).size();
-            item.meta = humanSize(item.size);
-            item.selected = true;
+            if (personal) {
+                item.source = tr("Твой личный");
+                item.meta = tr("останется у тебя");
+                item.local = true;
+                item.selected = false;
+            } else {
+                item.source = tr("В сборке");
+                item.meta = humanSize(item.size) + tr(" · уйдёт всем");
+                item.selected = true;
+            }
             addItem(item);
         }
+    };
+
+    for (const QString& folder : { QStringLiteral("config"), QStringLiteral("defaultconfigs") })
+        scanSource(folder, false);
+    if (hasPublishDir) {
+        for (const QString& folder : { QStringLiteral("config"), QStringLiteral("defaultconfigs") })
+            scanSource(folder, true);
     }
 }
 
 void BerryPublishPage::scanEmotes()
 {
     const QDir game(m_gameRoot);
-    const QDir pack(m_packRoot);
-    const QDir dir(game.filePath(QStringLiteral("emotes")));
-    if (!dir.exists())
-        return;
+    const bool hasPublishDir = !m_publishRoot.isEmpty() && QFileInfo::exists(m_publishRoot);
+    const QDir published(m_publishRoot);
 
-    const QStringList files = dir.entryList({ QStringLiteral("*.emotecraft") }, QDir::Files, QDir::Name);
-    for (const QString& name : files) {
-        Item item;
-        item.category = Emotes;
-        item.name = QFileInfo(name).completeBaseName();
-        item.relPath = QStringLiteral("emotes/") + name;
-        const QFileInfo icon(dir.filePath(QFileInfo(name).completeBaseName() + QStringLiteral(".png")));
-        item.size = QFileInfo(dir.filePath(name)).size() + (icon.isFile() ? icon.size() : 0);
-        const bool inPack = QFileInfo(pack.filePath(item.relPath)).exists();
-        item.source = inPack ? tr("В паке") : tr("Инстанс");
-        item.meta = icon.isFile() ? tr("эмоция + иконка") : tr("эмоция");
-        item.local = !inPack;
-        item.selected = true;
-        addItem(item);
-    }
+    auto scan = [&](const QDir& base, bool personal) {
+        const QDir dir(base.filePath(QStringLiteral("emotes")));
+        if (!dir.exists())
+            return;
+        const QStringList files = dir.entryList({ QStringLiteral("*.emotecraft") }, QDir::Files, QDir::Name);
+        for (const QString& name : files) {
+            const QString rel = QStringLiteral("emotes/") + name;
+            if (personal && hasPublishDir && QFileInfo::exists(published.filePath(rel)))
+                continue;
+            Item item;
+            item.category = Emotes;
+            item.name = QFileInfo(name).completeBaseName();
+            item.relPath = rel;
+            const QFileInfo icon(dir.filePath(QFileInfo(name).completeBaseName() + QStringLiteral(".png")));
+            item.size = QFileInfo(dir.filePath(name)).size() + (icon.isFile() ? icon.size() : 0);
+            if (personal) {
+                item.source = tr("Твой личный");
+                item.meta = tr("останется у тебя");
+                item.local = true;
+                item.selected = false;
+            } else {
+                item.source = tr("В сборке");
+                item.meta = icon.isFile() ? tr("эмоция + иконка") : tr("эмоция");
+                item.selected = true;
+            }
+            addItem(item);
+        }
+    };
+
+    scan(hasPublishDir ? published : game, false);
+    if (hasPublishDir)
+        scan(game, true);
 }
 
 void BerryPublishPage::scanClientFiles()
@@ -898,6 +992,53 @@ void BerryPublishPage::scanClientFiles()
     }
 }
 
+QString BerryPublishPage::groupKey(const Item& item) const
+{
+    if (item.category == Mods) {
+        if (item.locked)
+            return tr("mods/ — только сервер");
+        if (item.local)
+            return tr("mods/ — твои локальные");
+        return QStringLiteral("mods/");
+    }
+    if (item.category == ClientFiles)
+        return tr("корень игры");
+    const QStringList parts = item.relPath.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (parts.isEmpty())
+        return QStringLiteral("прочее");
+    if (parts.size() <= 2)
+        return parts.at(0) + QLatin1Char('/');
+    return parts.at(0) + QLatin1Char('/') + parts.at(1) + QLatin1Char('/');
+}
+
+void BerryPublishPage::setGroupSelected(QTreeWidgetItem* group, bool selected)
+{
+    if (!group)
+        return;
+    m_populating = true;
+    for (int i = 0; i < group->childCount(); ++i) {
+        QTreeWidgetItem* row = group->child(i);
+        const int index = row->data(0, Qt::UserRole).toInt();
+        if (index < 0 || index >= m_items.size())
+            continue;
+        Item& item = m_items[index];
+        if (item.locked) {
+            row->setCheckState(0, Qt::Checked);
+            continue;
+        }
+        item.selected = selected;
+        if (item.selected == defaultSelected(item))
+            m_overrides.remove(item.relPath);
+        else
+            m_overrides.insert(item.relPath, item.selected);
+        row->setCheckState(0, selected ? Qt::Checked : Qt::Unchecked);
+    }
+    group->setCheckState(0, selected ? Qt::Checked : Qt::Unchecked);
+    m_populating = false;
+    saveState();
+    refreshSummary();
+}
+
 void BerryPublishPage::populate()
 {
     if (!m_tree || !m_category)
@@ -910,15 +1051,36 @@ void BerryPublishPage::populate()
     }
     m_tree->clear();
     const Category category = currentCategory();
+    const bool showPersonal = m_personal && m_personal->isChecked();
 
+    // Sorted by the folder players see the file in, so the list reads like the
+    // game folder instead of one long alphabetical dump.
+    QMap<QString, QTreeWidgetItem*> groups;
     for (int i = 0; i < m_items.size(); ++i) {
         const Item& item = m_items[i];
         if (category != All && item.category != category)
             continue;
         if (!matchesFilter(item))
             continue;
+        if (item.local && item.category != Mods && !showPersonal)
+            continue;
 
-        auto* row = new QTreeWidgetItem(m_tree);
+        const QString key = groupKey(item);
+        QTreeWidgetItem* group = groups.value(key);
+        if (!group) {
+            group = new QTreeWidgetItem(m_tree);
+            group->setText(0, key);
+            group->setFirstColumnSpanned(true);
+            group->setFlags(group->flags() | Qt::ItemIsUserCheckable);
+            group->setCheckState(0, Qt::Unchecked);
+            group->setData(0, Qt::UserRole, -1);
+            QFont font = group->font(0);
+            font.setBold(true);
+            group->setFont(0, font);
+            groups.insert(key, group);
+        }
+
+        auto* row = new QTreeWidgetItem(group);
         row->setText(0, item.name);
         row->setText(1, item.source);
         row->setText(2, item.meta);
@@ -944,6 +1106,20 @@ void BerryPublishPage::populate()
             else
                 row->setForeground(1, theme::Muted);
         }
+    }
+
+    // Group header: how many files it holds and how many of them leave, plus a
+    // tri-state tick that selects the whole folder at once.
+    for (auto it = groups.cbegin(); it != groups.cend(); ++it) {
+        QTreeWidgetItem* group = it.value();
+        int total = group->childCount();
+        int chosen = 0;
+        for (int i = 0; i < total; ++i)
+            if (group->child(i)->checkState(0) == Qt::Checked)
+                ++chosen;
+        group->setText(0, QStringLiteral("%1   %2 из %3").arg(it.key()).arg(chosen).arg(total));
+        group->setCheckState(0, chosen == 0 ? Qt::Unchecked : chosen == total ? Qt::Checked : Qt::PartiallyChecked);
+        group->setExpanded(true);
     }
 
     m_populating = false;

@@ -129,8 +129,11 @@ def add_tree(archive: zipfile.ZipFile, source: Path, arcname: str) -> None:
             archive.write(item, f"{arcname}/{rel.as_posix()}")
 
 
-def build_instance_zip(instance: Path, target: Path, selected: set[str] | None = None) -> None:
-    mc = instance / "minecraft"
+def build_instance_zip(instance: Path, source: Path, target: Path, selected: set[str] | None = None) -> None:
+    # instance.cfg/mmc-pack.json describe the install; everything players
+    # receive comes from `source` (the publish folder), never from the game the
+    # author plays in.
+    mc = source
     target.parent.mkdir(parents=True, exist_ok=True)
 
     def wanted(rel: str) -> bool:
@@ -155,8 +158,8 @@ def build_instance_zip(instance: Path, target: Path, selected: set[str] | None =
     print(f"instance.zip: {target.stat().st_size / 1048576:.1f} МБ", flush=True)
 
 
-def build_configs_zip(instance: Path, target: Path, selected: set[str] | None = None) -> None:
-    mc = instance / "minecraft"
+def build_configs_zip(source: Path, target: Path, selected: set[str] | None = None) -> None:
+    mc = source
     target.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
         if selected is None:
@@ -188,37 +191,88 @@ def read_selection(path: Path) -> tuple[set[str], set[str], set[str], Path | Non
     return files, keep, add, instance, has_mods
 
 
-def sync_selected_files(pack_root: Path, instance: Path, files: set[str]) -> None:
+def publish_root() -> Path | None:
+    """The folder that is published to players, or None for the old setup.
+
+    The author plays in his own instance and edits his own configs there. Mixing
+    that instance with the pack meant his private settings could reach every
+    player on the next publish. PUBLISH_DIR keeps a separate copy of exactly
+    what players get; the instance is only read when a file is ticked by hand.
+    """
+    raw = setting("PUBLISH_DIR").strip()
+    if not raw:
+        return None
+    return Path(raw).expanduser()
+
+
+def bootstrap_publish_dir(pack_root: Path, target: Path) -> None:
+    """First run: seed the publish folder from the pack, not from the instance."""
+    if target.is_dir() and any(target.iterdir()):
+        return
+    target.mkdir(parents=True, exist_ok=True)
+    copied = 0
+    for folder in ("config", "defaultconfigs", "resourcepacks", "shaderpacks", "emotes"):
+        source = pack_root / folder
+        if not source.is_dir():
+            continue
+        for item in sorted(source.rglob("*")):
+            if not item.is_file():
+                continue
+            rel = item.relative_to(pack_root)
+            if hidden(rel) or is_secret(rel):
+                continue
+            dest = target / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(item, dest)
+            copied += 1
+    print(f"Папка публикации создана из пака: {target} ({copied} файлов)", flush=True)
+
+
+def sync_selected_files(pack_root: Path, source_root: Path, files: set[str],
+                        personal_root: Path | None = None) -> None:
     """Copy selected configs, packs, emotes and client files into the pack.
 
     instance.zip/configs.zip only help fresh installs. Existing players receive
     updates through PackSync from the pack index, so the same files have to be
-    written into packwiz as well.
+    written into packwiz as well. Files come from the publish folder; the
+    author's instance is only read for a file he ticked there on purpose, and
+    that file is copied into the publish folder so later edits to his own copy
+    no longer reach players.
     """
-    mc = instance / "minecraft"
     prefixes = ("config/", "defaultconfigs/", "resourcepacks/", "shaderpacks/", "emotes/")
     copied = 0
+    adopted = 0
     for rel in sorted(files):
         if is_secret(rel):
             continue
         if rel not in ("options.txt", "servers.dat") and not rel.startswith(prefixes):
             continue
-        source = mc / rel
-        if not source.is_file():
+        src = source_root / rel
+        if not src.is_file() and personal_root is not None:
+            candidate = personal_root / rel
+            if candidate.is_file():
+                src = candidate
+                dest = source_root / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(candidate, dest)
+                adopted += 1
+        if not src.is_file():
+            print(f"  пропущен (нет в папке публикации): {rel}", flush=True)
             continue
         target = pack_root / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
+        shutil.copy2(src, target)
         copied += 1
 
         # Emotecraft keeps the icon next to the binary emote; publish both.
         if rel.startswith("emotes/") and rel.endswith(".emotecraft"):
-            icon = source.with_suffix(".png")
+            icon = src.with_suffix(".png")
             if icon.is_file():
                 shutil.copy2(icon, target.with_suffix(".png"))
                 copied += 1
 
-    print(f"В пак добавлено файлов: {copied}", flush=True)
+    print(f"В пак добавлено файлов: {copied}" + (f" (из инстанса взято {adopted})" if adopted else ""),
+          flush=True)
 
 
 def apply_mod_selection(pack_root: Path, instance: Path, keep: set[str], add: set[str]) -> None:
@@ -573,17 +627,25 @@ def main() -> int:
     # author can roll back to after the pack has moved on.
     create_backup(instance, args.selection)
 
+    # Players receive the publish folder, never the author's own instance.
+    personal_root = instance / "minecraft"
+    source = personal_root
+    publish = publish_root()
+    if publish is not None:
+        bootstrap_publish_dir(pack_root, publish)
+        source = publish
+
     if args.selection:
         if has_mods:
             apply_mod_selection(pack_root, instance, keep, add)
         else:
             print("В выборе нет списка модов: моды пака оставлены как есть.", flush=True)
-        sync_selected_files(pack_root, instance, files)
+        sync_selected_files(pack_root, source, files, personal_root if publish is not None else None)
     else:
         print("Выбор не передан: публикую все клиентские файлы, моды пака не меняю.", flush=True)
 
-    build_instance_zip(instance, pack_root / "launcher" / "instance.zip", files)
-    build_configs_zip(instance, pack_root / "launcher" / "configs.zip", files)
+    build_instance_zip(instance, source, pack_root / "launcher" / "instance.zip", files)
+    build_configs_zip(source, pack_root / "launcher" / "configs.zip", files)
     run([packwiz_exe(), "refresh"], pack_root)
     upload_mods(pack_root)
     publish_repo(pack_root)

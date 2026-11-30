@@ -151,12 +151,20 @@ class BerryPublishPage : public QWidget, public BasePage {
     Category currentCategory() const;
     void setCategorySelected(bool selected);
     void showDetails(QTreeWidgetItem* row);
+    /// Folder heading a file is grouped under: "mods/", "config/<sub>/", ...
+    QString groupKey(const Item& item) const;
+    /// Selects or clears every file under a group row.
+    void setGroupSelected(QTreeWidgetItem* group, bool selected);
 
     /// The instance being published from. Needed only to refuse a publish
     /// while the game has the pack files open.
     MinecraftInstance* m_instance = nullptr;
     QString m_gameRoot;
     QString m_packRoot;
+    /// The folder that is published to players (PUBLISH_DIR in develope/.env).
+    /// The instance the author plays in is his own: its configs stay local
+    /// unless he ticks them, so the two never share one folder.
+    QString m_publishRoot;
     QString m_developeDir;
     QString m_selectionPath;
     QVector<Item> m_items;
@@ -166,6 +174,7 @@ class BerryPublishPage : public QWidget, public BasePage {
     bool m_publishing = false;
 
     QComboBox* m_category = nullptr;
+    QCheckBox* m_personal = nullptr;
     QTabWidget* m_tabs = nullptr;
     QTreeWidget* m_tree = nullptr;
     QTreeWidget* m_preview = nullptr;
