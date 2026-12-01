@@ -371,6 +371,12 @@ void PackSync::scanLocalFiles()
     watcher->setFuture(QtConcurrent::run([root, entries, state] { return buildPlan(root, entries, state); }));
 }
 
+PackSync::Plan PackSync::planFor(const QString& root, const QHash<QString, Entry>& entries,
+                                 const QHash<QString, SavedFile>& state)
+{
+    return buildPlan(root, entries, state);
+}
+
 PackSync::Plan PackSync::buildPlan(const QString& root, const QHash<QString, Entry>& entries,
                                    const QHash<QString, SavedFile>& state)
 {
@@ -399,6 +405,14 @@ PackSync::Plan PackSync::buildPlan(const QString& root, const QHash<QString, Ent
     for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
         if (it->metafile)
             continue;
+
+        // parseIndex() already drops such an entry, but the plan itself must
+        // never contain a write outside the game folder: it is the last place
+        // that decides what lands on disk.
+        if (!isSafeRelativePath(it.key())) {
+            plan.errors.append(QStringLiteral("%1: путь вне папки игры, файл пропущен").arg(it.key()));
+            continue;
+        }
 
         const QString path = QDir(root).filePath(it.key());
         if (isPlayerOwnedPath(it.key()) && QFileInfo::exists(path)) {

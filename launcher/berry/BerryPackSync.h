@@ -123,13 +123,22 @@ class PackSync : public QObject {
     void updated(int files);
     void finished(bool ok, const QString& error);
 
-   private:
+   public:
+    /// One manifest entry: the hash the pack expects for a path and whether the
+    /// pack ships it as a packwiz metafile.
     struct Entry {
         QString hashFormat = QStringLiteral("sha256");
         QByteArray hash;
         bool metafile = false;
     };
 
+    /// What a pass would do for this folder and manifest: the planning half of
+    /// the sync, without the network or an event loop. PackSync::start() uses
+    /// it, and the unit tests drive it directly.
+    static Plan planFor(const QString& root, const QHash<QString, Entry>& entries,
+                        const QHash<QString, SavedFile>& state);
+
+   private:
     void fetchIndex();
     void parseIndex(const QByteArray& data);
     void scanLocalFiles();
