@@ -73,16 +73,16 @@ flatbuild
 .vtkey
 
 # developer secrets
-develope/.env
+devtools/.env
 
 # publish editor selection
-develope/.publish-selection.json
-develope/.publish-state.json
-develope/backups/
+devtools/.publish-selection.json
+devtools/.publish-state.json
+devtools/backups/
 
 # Локально собранные артефакты релиза (текущая копия — в мусор/BerryTrip-win64.zip)
 /BerryTrip-win64.zip
 
-# Python cache (develope scripts)
+# Python cache (devtools module)
 __pycache__/
 *.pyc

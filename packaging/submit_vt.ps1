@@ -28,7 +28,7 @@ if (-not $ApiKey) {
 
 if (-not $Files -or $Files.Count -eq 0) {
     $Files = @(
-        (Join-Path $root 'logs\BerryTrip-Setup-0.3.1.exe'),
+        (Get-ChildItem -Path (Join-Path $root 'logs') -Filter 'BerryTrip-Setup-*.exe' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName),
         (Join-Path $root 'dist\berrytrip.exe')
     ) | Where-Object { Test-Path $_ }
 }

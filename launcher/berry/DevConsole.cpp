@@ -68,10 +68,10 @@ QString monoFamily()
     return QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
 }
 
-/// Same lookup order as develope/push.py: .env, PATH, then the Go install.
-QString findPackwiz(const QString& developeDir)
+/// Same lookup order as the developer module's push.py: .env, PATH, then the Go install.
+QString findPackwiz(const QString& devToolsDir)
 {
-    const QString configured = envValue(developeDir, QStringLiteral("PACKWIZ_EXE"));
+    const QString configured = envValue(devToolsDir, QStringLiteral("PACKWIZ_EXE"));
     if (!configured.isEmpty() && QFileInfo::exists(configured))
         return configured;
     const QString found = QStandardPaths::findExecutable(QStringLiteral("packwiz"));
@@ -92,22 +92,22 @@ QString findPackwiz(const QString& developeDir)
 
 }  // namespace
 
-DevConsole::DevConsole(const QString& developeDir, const QString& packRoot, QWidget* parent)
-    : QDialog(parent), m_developeDir(developeDir)
+DevConsole::DevConsole(const QString& devToolsDir, const QString& packRoot, QWidget* parent)
+    : QDialog(parent), m_devToolsDir(devToolsDir)
 {
     const QDir pack(packRoot);
     if (!packRoot.isEmpty() && QFileInfo::exists(pack.filePath(QStringLiteral("pack.toml"))))
         m_workDir = pack.absolutePath();
     else
-        m_workDir = QFileInfo(developeDir).absolutePath();
-    m_packwiz = findPackwiz(developeDir);
+        m_workDir = QFileInfo(devToolsDir).absolutePath();
+    m_packwiz = findPackwiz(devToolsDir);
 
     buildUi();
 
     append(tr("BerryTrip · консоль разработчика"));
     append(tr("Рабочая папка: %1").arg(QDir::toNativeSeparators(m_workDir)));
     if (m_packwiz.isEmpty())
-        append(tr("packwiz не найден: укажи PACKWIZ_EXE в develope/.env или добавь его в PATH."));
+        append(tr("packwiz не найден: укажи PACKWIZ_EXE в .env модуля разработчика или добавь его в PATH."));
     else
         append(tr("packwiz: %1").arg(QDir::toNativeSeparators(m_packwiz)));
     append(QString());

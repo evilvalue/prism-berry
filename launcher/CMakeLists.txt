@@ -1196,6 +1196,8 @@ if(BERRY_SOLO)
 
         berry/BerryAuth.h
         berry/BerryAuth.cpp
+        berry/BerryDevTools.h
+        berry/BerryDevTools.cpp
         berry/BerryConfig.h
         berry/BerryConfig.cpp
         berry/BerryInstance.h

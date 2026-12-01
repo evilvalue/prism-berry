@@ -56,14 +56,11 @@ class BerryPublishPage : public QWidget, public BasePage {
     /// Development hook: renders the change preview instead of the file list.
     void showPreviewTab();
 
-    /// Directory holding push.ps1 and .env, or empty when this is not a dev install.
-    static QString developeDir();
+    /// Directory of the separately installed developer module (push.ps1 and
+    /// .env), or empty when it is not installed.
+    static QString devToolsDir();
 
    private:
-    /// Publishing rewrites the pack and uploads jars to the server, so it is
-    /// limited to the owner's Telegram account.
-    bool m_owner = false;
-
     enum Category {
         All = 0,
         Mods,
@@ -137,20 +134,20 @@ class BerryPublishPage : public QWidget, public BasePage {
     void snapshotNow();
     void updateBackupsButton();
 
-    // --- develope/push.ps1 --------------------------------------------
+    // --- push.ps1 модуля разработчика ---------------------------------
     /// Runs the publish script with `scriptArgs`, streams its output into the
     /// log and reports `successText` / `failureText` (%1 = exit code) in the
     /// status line. `rescan` refreshes the file list once it succeeds.
     void runScript(const QStringList& scriptArgs, const QString& startText, const QString& successText,
                    const QString& failureText, bool rescan);
     /// -Instance <folder> so the script touches the instance this editor has
-    /// open instead of whatever INSTANCE_DIR in develope/.env points at.
+    /// open instead of whatever INSTANCE_DIR in the module's .env points at.
     QStringList instanceScriptArgs() const;
     /// Locks the page while a script runs and unlocks it afterwards.
     void setBusy(bool busy);
 
     /// Selection memory: the category switches and every file the author
-    /// ticked or unticked are kept in develope/.publish-state.json, so the
+    /// ticked or unticked are kept in the module's .publish-state.json, so the
     /// same "what leaves this instance" survives restarts like mod toggles do.
     static QString stateKey(Category category);
     QString statePath() const;
@@ -177,11 +174,11 @@ class BerryPublishPage : public QWidget, public BasePage {
     MinecraftInstance* m_instance = nullptr;
     QString m_gameRoot;
     QString m_packRoot;
-    /// The folder that is published to players (PUBLISH_DIR in develope/.env).
+    /// The folder that is published to players (PUBLISH_DIR in the module's .env).
     /// The instance the author plays in is his own: its configs stay local
     /// unless he ticks them, so the two never share one folder.
     QString m_publishRoot;
-    QString m_developeDir;
+    QString m_devToolsDir;
     QString m_selectionPath;
     QVector<Item> m_items;
     QHash<int, bool> m_categoryEnabled;

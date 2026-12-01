@@ -85,6 +85,7 @@
 #include "Application.h"
 #include "LaunchMode.h"
 #include "berry/BerryAuth.h"
+#include "berry/BerryDevTools.h"
 #include "berry/BerryConfig.h"
 #include "berry/BerryInstance.h"
 #include "berry/BerryPackSync.h"
@@ -1706,7 +1707,7 @@ void Panel::capturePublish(const QString& dir)
     if (!m_instance)
         return;
     QDir().mkpath(dir);
-    const QString develope = developeDir();
+    const QString devTools = devToolsDir();
     // The editor is Prism's own Edit Instance window: every page stays, and the
     // publish page is added on top of them.
     auto* window = new InstanceWindow(m_instance);
@@ -1729,8 +1730,8 @@ void Panel::capturePublish(const QString& dir)
 void Panel::captureDevConsole(const QString& dir)
 {
     QDir().mkpath(dir);
-    const QString develope = developeDir();
-    DevConsole console(develope, envValue(develope, QStringLiteral("PACKWIZ_DIR")));
+    const QString devTools = devToolsDir();
+    DevConsole console(devTools, envValue(devTools, QStringLiteral("PACKWIZ_DIR")));
     console.show();
     QCoreApplication::processEvents();
     QApplication::processEvents();
@@ -2377,10 +2378,9 @@ QWidget* Panel::buildSettings()
     actionsLayout->addWidget(m_settingsStatus);
     right->addWidget(actionsCard);
 
-    // The build editor: Prism's "Edit Instance" pages plus our publish page.
-    // It is a normal action for every player, so the card is always visible and
-    // the button says what it opens. Publishing stays owner-only inside the
-    // editor, where the page can explain why it is unavailable.
+    // The build editor: Prism's "Edit Instance" pages plus the publish page.
+    // The editor is a normal action for every player; publishing and the
+    // packwiz console come with the separately installed developer module.
     auto* devCard = new Card(Card::Flat, content);
     auto* devLayout = new QVBoxLayout(devCard);
     devLayout->setContentsMargins(20, 18, 20, 18);
@@ -2389,7 +2389,7 @@ QWidget* Panel::buildSettings()
     auto* devHint = textLabel(tr("Одно окно со всем содержимым сборки — как «Изменить» в Prism, только "
                                  "по-русски: версия и загрузчик, моды, конфиги, ресурспаки, шейдеры, "
                                  "миры, серверы и настройки. Публикация обновления — там же, на странице "
-                                 "«Публикация»."),
+                                 "«Публикация»; она есть там, где установлен модуль разработчика."),
                               12, QFont::Normal, theme::Dim, devCard);
     devHint->setWordWrap(true);
     devLayout->addWidget(devHint);
@@ -2680,12 +2680,17 @@ void Panel::refreshAuth()
             m_pollTimer->stop();
     }
 
-    if (state == TelegramAuth::TokenState::Expired)
-        setStatusLabel(m_authStatus, tr("Сессия истекла — войди снова."), theme::Warn);
-    else if (state == TelegramAuth::TokenState::OtherNick)
-        setStatusLabel(m_authStatus, tr("Токен выдан другому нику."), theme::Err);
-    else if (state == TelegramAuth::TokenState::Broken)
-        setStatusLabel(m_authStatus, tr("Файл токена повреждён — войди снова."), theme::Err);
+    // These lines describe the token already on disk. While a fresh login is
+    // waiting for Start they would replace "Ждём Start в Telegram…" with a red
+    // warning about the previous session, so stay quiet until the attempt ends.
+    if (!pending) {
+        if (state == TelegramAuth::TokenState::Expired)
+            setStatusLabel(m_authStatus, tr("Сессия истекла — войди снова."), theme::Warn);
+        else if (state == TelegramAuth::TokenState::OtherNick)
+            setStatusLabel(m_authStatus, tr("Токен выдан другому нику."), theme::Err);
+        else if (state == TelegramAuth::TokenState::Broken)
+            setStatusLabel(m_authStatus, tr("Файл токена повреждён — войди снова."), theme::Err);
+    }
 
     refreshLaunch();
 }
@@ -2773,22 +2778,12 @@ void Panel::removeLegacyAutomodpack()
     notice(tr("Убраны устаревшие моды, ломавшие запуск."));
 }
 
-QString Panel::developeDir() const
+QString Panel::devToolsDir() const
 {
-    QStringList candidates;
-    const QString custom = qEnvironmentVariable("BERRY_DEVELOPE_DIR");
-    if (!custom.isEmpty())
-        candidates << custom;
-    candidates << QDir(APPLICATION->dataRoot()).filePath(QStringLiteral("develope"));
-    const QString exe = QCoreApplication::applicationDirPath();
-    candidates << QDir(exe).filePath(QStringLiteral("develope"));
-    candidates << QDir(exe + QStringLiteral("/../..")).absolutePath() + QStringLiteral("/develope");
-    candidates << QDir(exe + QStringLiteral("/../../..")).absolutePath() + QStringLiteral("/develope");
-    for (const QString& dir : candidates) {
-        if (QFileInfo::exists(QDir(dir).filePath(QStringLiteral("push.ps1"))))
-            return dir;
-    }
-    return QString();
+    // Same lookup as the publish page: the developer module is installed
+    // separately, so it is looked for next to the launcher and its data.
+    return berry::findDevToolsDir(APPLICATION->dataRoot(), QCoreApplication::applicationDirPath(),
+                                  berry::devToolsOverrideDir());
 }
 
 QString Panel::envValue(const QString& dir, const QString& key) const
@@ -2825,8 +2820,8 @@ void Panel::openEditor()
 
     // Full Edit Instance (version, modpack, mods, resource packs, worlds,
     // servers, settings, logs) with the publishing page on top of it. The
-    // editor never depends on develope/: the publish page checks the pack
-    // checkout itself and explains what is missing on its own screen.
+    // editor never depends on the developer module: the publish page checks the
+    // pack checkout itself and explains what is missing on its own screen.
     auto* window = new InstanceWindow(m_instance);
     if (window->width() < 1000 || window->height() < 640)
         window->resize(1120, 760);
@@ -2834,16 +2829,10 @@ void Panel::openEditor()
 
 void Panel::openDevConsole()
 {
-    if (!berry::ownerTokenPresent()) {
-        if (m_devStatus)
-            m_devStatus->setText(tr("Консоль открывается только с аккаунта владельца сборки."));
-        return;
-    }
-
-    const QString dir = developeDir();
+    const QString dir = devToolsDir();
     if (dir.isEmpty()) {
         if (m_devStatus)
-            m_devStatus->setText(tr("Не найден develope/push.ps1 рядом с лаунчером."));
+            m_devStatus->setText(tr("Модуль разработчика не установлен: нет push.ps1 рядом с лаунчером."));
         return;
     }
 

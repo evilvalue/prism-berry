@@ -31,7 +31,7 @@ class DevConsole : public QDialog {
     Q_OBJECT
 
    public:
-    DevConsole(const QString& developeDir, const QString& packRoot, QWidget* parent = nullptr);
+    DevConsole(const QString& devToolsDir, const QString& packRoot, QWidget* parent = nullptr);
     ~DevConsole() override;
 
    protected:
@@ -46,7 +46,7 @@ class DevConsole : public QDialog {
     void refreshState();
     QString resolveCommand(const QString& command) const;
 
-    QString m_developeDir;
+    QString m_devToolsDir;
     QString m_workDir;
     QString m_packwiz;
     QStringList m_history;

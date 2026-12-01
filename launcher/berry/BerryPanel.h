@@ -78,7 +78,7 @@ class Panel : public QWidget {
     void refreshAuth();
     void refreshLaunch();
     void removeLegacyAutomodpack();
-    QString developeDir() const;
+    QString devToolsDir() const;
     QString envValue(const QString& dir, const QString& key) const;
     void openEditor();
     void openDevConsole();

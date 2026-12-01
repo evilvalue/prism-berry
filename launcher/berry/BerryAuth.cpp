@@ -66,35 +66,7 @@ QByteArray base64UrlDecode(const QString& input)
     return QByteArray::fromBase64(padded.toLatin1());
 }
 
-constexpr qint64 kOwnerTelegramId = 932360263LL;
-
 }  // namespace
-
-qint64 ownerTelegramId()
-{
-    return kOwnerTelegramId;
-}
-
-bool ownerTokenPresent()
-{
-    const QString root = Config::gameRoot();
-    if (root.isEmpty())
-        return false;
-
-    QFile file(QDir(root).filePath(QStringLiteral("config/berryauth-token.json")));
-    if (!file.open(QIODevice::ReadOnly))
-        return false;
-
-    const QString token = QJsonDocument::fromJson(file.readAll()).object().value(QStringLiteral("token")).toString();
-    const QStringList segments = token.split(QLatin1Char('.'));
-    for (int i = 0; i < segments.size() && i < 2; ++i) {
-        const auto claims = QJsonDocument::fromJson(base64UrlDecode(segments.at(i))).object();
-        const qint64 id = static_cast<qint64>(claims.value(QStringLiteral("tg")).toDouble());
-        if (id > 0)
-            return id == kOwnerTelegramId;
-    }
-    return false;
-}
 
 TelegramAuth::TelegramAuth(QObject* parent) : QObject(parent)
 {
@@ -154,8 +126,9 @@ void TelegramAuth::start(const QString& nick)
         return;
     }
 
-    QSettings store(settingsPath(), QSettings::IniFormat);
-    store.setValue(QStringLiteral("auth/nick"), clean);
+    // The nick is remembered only once the bot confirms it (see poll()): a
+    // failed attempt must not make an already valid token look like it belongs
+    // to another nick, which would disable the Play button until a new login.
     requestLink(clean);
 }
 
@@ -321,7 +294,17 @@ void rawPinnedPost(const QString& path, const QByteArray& payload,
     QObject::connect(timer, &QTimer::timeout, socket,
                      [finish] { finish(0, QByteArray(), TelegramAuth::tr("сервер входа не ответил")); });
     QObject::connect(socket, &QSslSocket::errorOccurred, socket,
-                     [socket, finish](QAbstractSocket::SocketError) {
+                     [socket, incoming, finish](QAbstractSocket::SocketError) {
+                         // The server closes the connection right after its answer
+                         // (Connection: close), and Qt reports that close as
+                         // RemoteHostClosedError. The body is already buffered by
+                         // then, so use it instead of blaming the network.
+                         int status = 0;
+                         QByteArray body;
+                         if (!incoming->isEmpty() && parseHttpResponse(*incoming, &status, &body)) {
+                             finish(status, body, QString());
+                             return;
+                         }
                          finish(0, QByteArray(), socket->errorString());
                      });
     QObject::connect(socket, &QSslSocket::encrypted, socket,

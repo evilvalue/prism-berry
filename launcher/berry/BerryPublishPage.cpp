@@ -9,6 +9,7 @@
 
 #include "BerryPublishPage.h"
 
+#include "BerryDevTools.h"
 #include "BerryTheme.h"
 #include "DevConsole.h"
 
@@ -190,33 +191,22 @@ QString envValue(const QString& dir, const QString& key)
 
 }  // namespace
 
-QString BerryPublishPage::developeDir()
+QString BerryPublishPage::devToolsDir()
 {
-    QStringList candidates;
-    const QString custom = qEnvironmentVariable("BERRY_DEVELOPE_DIR");
-    if (!custom.isEmpty())
-        candidates << custom;
-    candidates << QDir(APPLICATION->dataRoot()).filePath(QStringLiteral("develope"));
-    const QString exe = QCoreApplication::applicationDirPath();
-    candidates << QDir(exe).filePath(QStringLiteral("develope"));
-    candidates << QDir(exe + QStringLiteral("/../..")).absolutePath() + QStringLiteral("/develope");
-    candidates << QDir(exe + QStringLiteral("/../../..")).absolutePath() + QStringLiteral("/develope");
-    for (const QString& dir : candidates) {
-        if (QFileInfo::exists(QDir(dir).filePath(QStringLiteral("push.ps1"))))
-            return dir;
-    }
-    return QString();
+    // Publishing tools are a separate module, installed next to the launcher
+    // instead of shipped with it: players never have this folder.
+    return berry::findDevToolsDir(APPLICATION->dataRoot(), QCoreApplication::applicationDirPath(),
+                                  berry::devToolsOverrideDir());
 }
 
 BerryPublishPage::BerryPublishPage(MinecraftInstance* instance, QWidget* parent)
     : QWidget(parent), m_instance(instance), m_gameRoot(instance ? instance->gameRoot() : QString())
 {
-    m_developeDir = developeDir();
-    m_owner = berry::ownerTokenPresent();
-    m_packRoot = envValue(m_developeDir, QStringLiteral("PACKWIZ_DIR"));
+    m_devToolsDir = devToolsDir();
+    m_packRoot = envValue(m_devToolsDir, QStringLiteral("PACKWIZ_DIR"));
     if (m_packRoot.isEmpty() && !m_gameRoot.isEmpty())
         m_packRoot = QDir(m_gameRoot).filePath(QStringLiteral("packwiz"));
-    m_publishRoot = envValue(m_developeDir, QStringLiteral("PUBLISH_DIR"));
+    m_publishRoot = envValue(m_devToolsDir, QStringLiteral("PUBLISH_DIR"));
 
     loadState();
 
@@ -244,9 +234,9 @@ bool BerryPublishPage::apply()
 
 bool BerryPublishPage::shouldDisplay() const
 {
-    // Only the owner's account on a checkout with the publishing script gets
-    // this page: publishing pushes the pack and uploads jars to the server.
-    return m_owner && !m_developeDir.isEmpty();
+    // The page comes with the developer module: publishing pushes the pack and
+    // uploads jars to the server, so a normal launcher install never has it.
+    return !m_devToolsDir.isEmpty();
 }
 
 void BerryPublishPage::openedImpl()
@@ -287,16 +277,16 @@ QString BerryPublishPage::stateKey(Category category)
 
 QString BerryPublishPage::statePath() const
 {
-    if (m_developeDir.isEmpty())
+    if (m_devToolsDir.isEmpty())
         return QString();
-    return QDir(m_developeDir).filePath(QStringLiteral(".publish-state.json"));
+    return QDir(m_devToolsDir).filePath(QStringLiteral(".publish-state.json"));
 }
 
 QString BerryPublishPage::backupsDir() const
 {
-    if (m_developeDir.isEmpty())
+    if (m_devToolsDir.isEmpty())
         return QString();
-    return QDir(m_developeDir).filePath(QStringLiteral("backups"));
+    return QDir(m_devToolsDir).filePath(QStringLiteral("backups"));
 }
 
 void BerryPublishPage::loadState()
@@ -443,11 +433,11 @@ void BerryPublishPage::buildUi()
     root->setSpacing(10);
 
     auto* intro = new QLabel(tr("Этот инстанс — твой личный. В сборку для игроков попадает только отдельная "
-                                 "папка публикации (PUBLISH_DIR в develope/.env), поэтому твои конфиги не уезжают "
+                                 "папка публикации (PUBLISH_DIR в .env модуля разработчика), поэтому твои конфиги не уезжают "
                                  "к другим. Моды с Modrinth и CurseForge игроки скачивают сами; локальные jar "
                                  "дополнительно загружаются на сервер.\n"
                                  "Список собран по папкам: галочка на папке отмечает все файлы в ней. "
-                                 "Галочки запоминаются в develope/.publish-state.json, перед каждой публикацией "
+                                 "Галочки запоминаются в .publish-state.json модуля разработчика, перед каждой публикацией "
                                  "создаётся бекап инстанса."),
                              this);
     intro->setWordWrap(true);
@@ -462,7 +452,7 @@ void BerryPublishPage::buildUi()
     m_context->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Dim.name()));
     m_context->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_context->setText(m_packRoot.isEmpty()
-                           ? tr("Пак не найден — проверь PACKWIZ_DIR в develope/.env")
+                           ? tr("Пак не найден — проверь PACKWIZ_DIR в .env модуля разработчика")
                            : tr("Пак: %1").arg(QDir::toNativeSeparators(m_packRoot)));
     if (!m_gameRoot.isEmpty())
         m_context->setToolTip(tr("Инстанс: %1").arg(QDir::toNativeSeparators(m_gameRoot)));
@@ -539,13 +529,13 @@ void BerryPublishPage::buildUi()
     console->setFixedHeight(34);
     console->setToolTip(tr("Команды packwiz в папке сборки: скачать мод, обновить пак."));
     connect(console, &QPushButton::clicked, this, [this] {
-        // The page itself is owner-only; keep the check here as well so the
-        // console cannot be reached from a build where the page was forced open.
-        if (!m_owner) {
-            setStatus(tr("Консоль открывается только с аккаунта владельца сборки."), theme::Warn);
+        // The page exists only with the developer module; keep the check here
+        // as well so the console cannot be opened without it.
+        if (m_devToolsDir.isEmpty()) {
+            setStatus(tr("Модуль разработчика не установлен."), theme::Warn);
             return;
         }
-        DevConsole window(m_developeDir, m_packRoot, this);
+        DevConsole window(m_devToolsDir, m_packRoot, this);
         window.exec();
     });
     footer->addWidget(console);
@@ -983,7 +973,7 @@ void BerryPublishPage::saveClients()
     const QString packToml = m_packRoot.isEmpty() ? QString() : QDir(m_packRoot).filePath(QStringLiteral("pack.toml"));
     if (!QFileInfo::exists(packToml)) {
         if (m_clientStatus)
-            m_clientStatus->setText(tr("Пак не найден — проверь PACKWIZ_DIR в develope/.env"));
+            m_clientStatus->setText(tr("Пак не найден — проверь PACKWIZ_DIR в .env модуля разработчика"));
         return;
     }
 
@@ -1665,9 +1655,9 @@ void BerryPublishPage::refreshSummary()
     }
 
     const bool blocked = removedMods > 0 && !m_confirm->isChecked();
-    m_publish->setEnabled(selected > 0 && !blocked && !m_publishing && m_owner && !m_developeDir.isEmpty());
+    m_publish->setEnabled(selected > 0 && !blocked && !m_publishing && !m_devToolsDir.isEmpty());
     m_publish->setText(tr("Опубликовать (%1)").arg(selected));
-    m_publish->setToolTip(tr("develope/push.ps1: обновит пак, архивы новой установки и сервер"));
+    m_publish->setToolTip(tr("push.ps1 модуля разработчика: обновит пак, архивы новой установки и сервер"));
 }
 
 bool BerryPublishPage::anyModSelected() const
@@ -1935,7 +1925,7 @@ bool BerryPublishPage::writeSelection()
     if (!m_gameRoot.isEmpty())
         root.insert(QStringLiteral("instance"), QFileInfo(m_gameRoot).dir().absolutePath());
 
-    const QDir dir(m_developeDir.isEmpty() ? QDir::tempPath() : m_developeDir);
+    const QDir dir(m_devToolsDir.isEmpty() ? QDir::tempPath() : m_devToolsDir);
     m_selectionPath = dir.filePath(QStringLiteral(".publish-selection.json"));
     QSaveFile file(m_selectionPath);
     if (!file.open(QIODevice::WriteOnly)) {
@@ -1972,7 +1962,7 @@ void BerryPublishPage::openBackups()
 {
     const QString root = backupsDir();
     if (root.isEmpty()) {
-        setStatus(tr("Бекапы доступны только в dev-установке с папкой develope."), theme::Warn);
+        setStatus(tr("Бекапы доступны только там, где установлен модуль разработчика."), theme::Warn);
         return;
     }
 
@@ -2155,7 +2145,7 @@ void BerryPublishPage::updateBackupsButton()
 
 void BerryPublishPage::snapshotNow()
 {
-    if (m_publishing || m_developeDir.isEmpty())
+    if (m_publishing || m_devToolsDir.isEmpty())
         return;
     if (m_instance && m_instance->isRunning()) {
         setStatus(tr("Закрой Minecraft: снимок копирует файлы сборки."), theme::Warn);
@@ -2171,7 +2161,7 @@ void BerryPublishPage::snapshotNow()
 
 void BerryPublishPage::restoreBackup(const QString& name)
 {
-    if (m_publishing || m_developeDir.isEmpty())
+    if (m_publishing || m_devToolsDir.isEmpty())
         return;
     if (m_instance && m_instance->isRunning()) {
         setStatus(tr("Закрой Minecraft: бекап нельзя развернуть на ходу."), theme::Warn);
@@ -2187,11 +2177,11 @@ void BerryPublishPage::restoreBackup(const QString& name)
 
 void BerryPublishPage::publish()
 {
-    if (!m_owner) {
-        setStatus(tr("Публикация доступна только аккаунту владельца сборки."), theme::Warn);
+    if (m_devToolsDir.isEmpty()) {
+        setStatus(tr("Модуль разработчика не установлен."), theme::Warn);
         return;
     }
-    if (m_publishing || m_developeDir.isEmpty())
+    if (m_publishing)
         return;
 
     // push.py copies jars and configs out of the instance; doing that while the
@@ -2201,12 +2191,12 @@ void BerryPublishPage::publish()
         return;
     }
     if (m_packRoot.isEmpty() || !QFileInfo::exists(QDir(m_packRoot).filePath(QStringLiteral("pack.toml")))) {
-        setStatus(tr("Пак не найден: проверь PACKWIZ_DIR в develope/.env — публиковать некуда."), theme::Err);
+        setStatus(tr("Пак не найден: проверь PACKWIZ_DIR в .env модуля разработчика — публиковать некуда."), theme::Err);
         return;
     }
 
     if (!writeSelection()) {
-        setStatus(tr("Не удалось сохранить выбор. Проверь папку develope."), theme::Err);
+        setStatus(tr("Не удалось сохранить выбор. Проверь папку модуля разработчика."), theme::Err);
         return;
     }
 
@@ -2246,9 +2236,9 @@ void BerryPublishPage::setBusy(bool busy)
 void BerryPublishPage::runScript(const QStringList& scriptArgs, const QString& startText,
                                  const QString& successText, const QString& failureText, bool rescan)
 {
-    const QString script = QDir(m_developeDir).filePath(QStringLiteral("push.ps1"));
+    const QString script = QDir(m_devToolsDir).filePath(QStringLiteral("push.ps1"));
     if (!QFileInfo::exists(script)) {
-        setStatus(tr("Не найден develope/push.ps1."), theme::Err);
+        setStatus(tr("Не найден push.ps1 модуля разработчика."), theme::Err);
         return;
     }
 
@@ -2261,7 +2251,7 @@ void BerryPublishPage::runScript(const QStringList& scriptArgs, const QString& s
     setStatus(startText, theme::Muted);
 
     auto* process = new QProcess(this);
-    process->setWorkingDirectory(m_developeDir);
+    process->setWorkingDirectory(m_devToolsDir);
     process->setProcessChannelMode(QProcess::MergedChannels);
 
     connect(process, &QProcess::readyReadStandardOutput, this, [this, process] {
