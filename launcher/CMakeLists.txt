@@ -1204,6 +1204,13 @@ if(BERRY_SOLO)
         berry/BerryInstance.cpp
         berry/BerryPanel.h
         berry/BerryPanel.cpp
+        berry/BerryPanelUi.h
+        berry/BerryPanelUi.cpp
+        berry/BerryPanelHome.cpp
+        berry/BerryPanelSkins.cpp
+        berry/BerryPanelSettings.cpp
+        berry/BerryPanelDiagnostics.cpp
+        berry/BerryPanelAbout.cpp
         berry/BerryPublishPage.h
         berry/BerryPublishPage.cpp
         berry/DevConsole.h
