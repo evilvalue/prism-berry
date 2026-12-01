@@ -72,13 +72,20 @@ flatbuild
 /packaging/codesign/
 .vtkey
 
-# developer secrets
+# Developer module: only its secrets and local state are ignored, so a module
+# checkout installed as devtools/ or berry-devtools/ can be versioned safely.
 devtools/.env
+berry-devtools/.env
 
-# publish editor selection
+# publish editor selection and state
 devtools/.publish-selection.json
 devtools/.publish-state.json
+berry-devtools/.publish-selection.json
+berry-devtools/.publish-state.json
+
+# instance snapshots of the publish editor
 devtools/backups/
+berry-devtools/backups/
 
 # Локально собранные артефакты релиза (текущая копия — в мусор/BerryTrip-win64.zip)
 /BerryTrip-win64.zip
