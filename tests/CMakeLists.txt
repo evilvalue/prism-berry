@@ -20,6 +20,7 @@ set(TEST_SOURCES
     JavaVersion_test.cpp
     Packwiz_test.cpp
     PackSync_test.cpp
+    BerryAuth_test.cpp
     Index_test.cpp
     Version_test.cpp
     ModrinthUrl_test.cpp

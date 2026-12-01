@@ -670,6 +670,43 @@ void TelegramAuth::clearPending()
     store.sync();
 }
 
+TokenClaims tokenClaims(const QString& token)
+{
+    TokenClaims result;
+    const QStringList segments = token.split(QLatin1Char('.'));
+    for (int i = 0; i < segments.size() && i < 2; ++i) {
+        const auto claims = QJsonDocument::fromJson(base64UrlDecode(segments.at(i))).object();
+        if (result.nick.isEmpty()) {
+            const QString nick = claims.value(QStringLiteral("nick")).toString();
+            const double expires = claims.value(QStringLiteral("exp")).toDouble();
+            if (!nick.isEmpty() && expires > 0) {
+                result.nick = nick;
+                result.expires = expires;
+            }
+        }
+        if (result.telegramId == 0) {
+            const qint64 id = static_cast<qint64>(claims.value(QStringLiteral("tg")).toDouble());
+            if (id > 0)
+                result.telegramId = id;
+        }
+    }
+    return result;
+}
+
+TelegramAuth::TokenState tokenStateFor(const TokenClaims& claims, qint64 nowMs, const QString& currentNick)
+{
+    if (claims.nick.isEmpty() || claims.expires <= 0)
+        return TelegramAuth::TokenState::Broken;
+
+    if (claims.expires * 1000.0 < static_cast<double>(nowMs))
+        return TelegramAuth::TokenState::Expired;
+
+    if (!currentNick.isEmpty() && claims.nick.compare(currentNick, Qt::CaseInsensitive) != 0)
+        return TelegramAuth::TokenState::OtherNick;
+
+    return TelegramAuth::TokenState::Ok;
+}
+
 TelegramAuth::TokenState TelegramAuth::tokenState() const
 {
     const QString path = tokenFilePath();
@@ -684,34 +721,10 @@ TelegramAuth::TokenState TelegramAuth::tokenState() const
 
     const auto json = QJsonDocument::fromJson(file.readAll()).object();
     const QString token = json.value(QStringLiteral("token")).toString();
-    const int dot = token.indexOf(QLatin1Char('.'));
-    if (dot <= 0)
+    if (token.indexOf(QLatin1Char('.')) <= 0)
         return TokenState::Broken;
 
-    QString tokenNick;
-    double expires = 0;
-    const QStringList segments = token.split(QLatin1Char('.'));
-    for (int i = 0; i < segments.size() && i < 2; ++i) {
-        const auto claims = QJsonDocument::fromJson(base64UrlDecode(segments.at(i))).object();
-        const QString nick = claims.value(QStringLiteral("nick")).toString();
-        const double exp = claims.value(QStringLiteral("exp")).toDouble();
-        if (!nick.isEmpty() && exp > 0) {
-            tokenNick = nick;
-            expires = exp;
-            break;
-        }
-    }
-    if (tokenNick.isEmpty() || expires <= 0)
-        return TokenState::Broken;
-
-    if (expires * 1000.0 < static_cast<double>(QDateTime::currentMSecsSinceEpoch()))
-        return TokenState::Expired;
-
-    const QString current = nick();
-    if (!current.isEmpty() && tokenNick.compare(current, Qt::CaseInsensitive) != 0)
-        return TokenState::OtherNick;
-
-    return TokenState::Ok;
+    return tokenStateFor(tokenClaims(token), QDateTime::currentMSecsSinceEpoch(), nick());
 }
 
 QString TelegramAuth::tokenNick() const
@@ -737,14 +750,7 @@ qint64 TelegramAuth::telegramId() const
         return 0;
 
     const QString token = QJsonDocument::fromJson(file.readAll()).object().value(QStringLiteral("token")).toString();
-    const QStringList segments = token.split(QLatin1Char('.'));
-    for (int i = 0; i < segments.size() && i < 2; ++i) {
-        const auto claims = QJsonDocument::fromJson(base64UrlDecode(segments.at(i))).object();
-        const qint64 id = static_cast<qint64>(claims.value(QStringLiteral("tg")).toDouble());
-        if (id > 0)
-            return id;
-    }
-    return 0;
+    return tokenClaims(token).telegramId;
 }
 
 bool TelegramAuth::useOfflineAccount(const QString& nick)

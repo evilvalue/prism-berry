@@ -85,4 +85,25 @@ class TelegramAuth : public QObject {
     bool m_busy = false;
 };
 
+/// What a login token says. The signature is not checked here: the server
+/// issues it and the mod verifies it, the launcher only reads the claims.
+struct TokenClaims {
+    /// Nick the token was issued for; empty when the token carries none.
+    QString nick;
+    /// Expiry in unix seconds; 0 when the token carries none.
+    double expires = 0;
+    /// Telegram id of the account, 0 when absent.
+    qint64 telegramId = 0;
+};
+
+/// Reads the claims of "claims.claims.signature". Of the two claim segments
+/// the first one with both `nick` and `exp` wins, and the first `tg` found is
+/// the account id. Pure: no game folder, no settings, no network.
+TokenClaims tokenClaims(const QString& token);
+
+/// How a token reads at `nowMs` for the nick this launcher remembers (empty
+/// `currentNick` means nothing was remembered yet). Pure, so the expiry and
+/// nick rules can be tested without a game folder.
+TelegramAuth::TokenState tokenStateFor(const TokenClaims& claims, qint64 nowMs, const QString& currentNick);
+
 }  // namespace berry
