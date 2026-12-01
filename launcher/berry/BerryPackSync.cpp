@@ -72,6 +72,16 @@ QString metafileCachePath(const QString& entryPath)
     return QStringLiteral(".berry/meta/") + entryPath;
 }
 
+/// The same pack file on another host. A mirror that answered for the manifest
+/// may still refuse single files (jsDelivr answers 403 for jars), so such a
+/// file is fetched from the next host instead of failing the whole update.
+QUrl packFileUrlOn(const QString& base, const QString& relativePath)
+{
+    const QString root = base.endsWith(QLatin1Char('/')) ? base : base + QLatin1Char('/');
+    const auto encoded = QString::fromLatin1(QUrl::toPercentEncoding(relativePath, QByteArrayLiteral("/")));
+    return QUrl(root + encoded);
+}
+
 /// Files Minecraft itself writes settings into. The pack ships their defaults
 /// for a fresh install only: replacing them on every sync would wipe everything
 /// the player changed in game (and did, on each launch and after each exit).
@@ -407,6 +417,7 @@ PackSync::Plan PackSync::buildPlan(const QString& root, const QHash<QString, Ent
                     job.entryPath = it.key();
                     job.diskPath = it.key();
                     job.url = Config::packFileUrl(it.key());
+                    job.packPath = it.key();
                     job.hashFormat = it->hashFormat;
                     job.hash = it->hash;
                     add(job);
@@ -421,6 +432,7 @@ PackSync::Plan PackSync::buildPlan(const QString& root, const QHash<QString, Ent
                         job.sidecar = true;
                         job.diskPath = sidecarPath;
                         job.url = Config::packFileUrl(it.key());
+                        job.packPath = it.key();
                         job.hashFormat = it->hashFormat;
                         job.hash = it->hash;
                         add(job);
@@ -443,6 +455,7 @@ PackSync::Plan PackSync::buildPlan(const QString& root, const QHash<QString, Ent
         job.entryPath = it.key();
         job.diskPath = it.key();
         job.url = Config::packFileUrl(it.key());
+        job.packPath = it.key();
         job.hashFormat = it->hashFormat;
         job.hash = it->hash;
         add(job);
@@ -515,6 +528,7 @@ PackSync::Plan PackSync::buildPlan(const QString& root, const QHash<QString, Ent
         job.entryPath = it.key();
         job.diskPath = cached ? metafileCachePath(it.key()) : it.key();
         job.url = Config::packFileUrl(it.key());
+        job.packPath = it.key();
         job.hashFormat = it->hashFormat;
         job.hash = it->hash;
         add(job);
@@ -645,6 +659,19 @@ void PackSync::onReplyFinished(QNetworkReply* reply, const Job& job, QSaveFile* 
     delete file;
 
     if (!error.isEmpty()) {
+        // The file is on every mirror, and one of them may refuse it while the
+        // others serve it. Try the next host before the file counts as failed.
+        if (!job.packPath.isEmpty() && job.mirror + 1 < m_baseCandidates.size()) {
+            Job retry = job;
+            ++retry.mirror;
+            retry.url = packFileUrlOn(m_baseCandidates.at(retry.mirror), retry.packPath);
+            qWarning().noquote() << QStringLiteral("BerryTrip sync: %1 недоступен (%2), пробую зеркало %3")
+                                        .arg(job.diskPath, error, m_baseCandidates.at(retry.mirror));
+            retryLater(retry, false);
+            startNextDownloads();
+            maybeFinish();
+            return;
+        }
         fail(QStringLiteral("%1: %2").arg(job.diskPath, error));
         if (job.retries < kMaxDownloadRetries) {
             // One dropped connection or a file briefly locked by antivirus
@@ -745,10 +772,11 @@ void PackSync::completeEntry(const QString& entryPath)
     emit progress(m_completed, m_total, entryPath);
 }
 
-void PackSync::retryLater(const Job& job)
+void PackSync::retryLater(const Job& job, bool countRetry)
 {
     Job retry = job;
-    ++retry.retries;
+    if (countRetry)
+        ++retry.retries;
     ++m_pendingRetries;
     m_queuedPaths.remove(job.diskPath);
 

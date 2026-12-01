@@ -76,6 +76,14 @@ class PackSync : public QObject {
         QString hashFormat;
         QByteArray hash;
         int retries = 0;
+        /// Index-relative path for a file served straight from the pack root;
+        /// empty for a jar fetched from a metafile's own download URL. Only a
+        /// pack file can be fetched from another host when a mirror refuses it.
+        QString packPath;
+        /// Mirror already in use for packPath, as an index into the candidate
+        /// list. jsDelivr answers 403 for every jar, and one host refusing a
+        /// file must not fail the whole update while the others serve it.
+        int mirror = 0;
     };
 
     /// What the pack installed last time. The hash format travels with the
@@ -132,7 +140,9 @@ class PackSync : public QObject {
     void startDownload(const Job& job);
     void onReplyFinished(QNetworkReply* reply, const Job& job, QSaveFile* file, QCryptographicHash* hasher);
     void onMetafileInstalled(const Job& job, const QString& localPath);
-    void retryLater(const Job& job);
+    /// Re-queues a failed job after a pause. A mirror hop is not a retry of the
+    /// same address, so it does not spend the job's retry budget.
+    void retryLater(const Job& job, bool countRetry = true);
     void completeEntry(const QString& entryPath);
     void maybeFinish();
     /// Deletes files the pack marked as retired in "berry-retired.txt". A mod

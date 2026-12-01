@@ -507,7 +507,12 @@ void TelegramAuth::poll()
 
         if (code == 404) {
             clearPending();
-            emit message(tr("Ссылка не найдена. Начните вход заново."), true);
+            // The server keeps pending links in memory: a restart drops them,
+            // and "ссылка не найдена" then reads as if the player did something
+            // wrong. Say what most likely happened and what to do.
+            emit message(tr("Сервер входа не знает эту ссылку: он перезапускался, пока ждали, или ссылка уже "
+                            "использована. Начните вход заново."),
+                         true);
             return;
         }
         if (code != 200) {
