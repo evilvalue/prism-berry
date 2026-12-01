@@ -80,5 +80,9 @@ develope/.publish-selection.json
 develope/.publish-state.json
 develope/backups/
 
-# Локально собранные артефакты релиза
+# Локально собранные артефакты релиза (текущая копия — в мусор/BerryTrip-win64.zip)
 /BerryTrip-win64.zip
+
+# Python cache (develope scripts)
+__pycache__/
+*.pyc
