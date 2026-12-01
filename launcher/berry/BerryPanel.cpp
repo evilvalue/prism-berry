@@ -1707,7 +1707,6 @@ void Panel::capturePublish(const QString& dir)
     if (!m_instance)
         return;
     QDir().mkpath(dir);
-    const QString devTools = devToolsDir();
     // The editor is Prism's own Edit Instance window: every page stays, and the
     // publish page is added on top of them.
     auto* window = new InstanceWindow(m_instance);
@@ -1729,8 +1728,12 @@ void Panel::capturePublish(const QString& dir)
 
 void Panel::captureDevConsole(const QString& dir)
 {
-    QDir().mkpath(dir);
     const QString devTools = devToolsDir();
+    // The console ships with the developer module; without it there is nothing
+    // to render.
+    if (devTools.isEmpty())
+        return;
+    QDir().mkpath(dir);
     DevConsole console(devTools, envValue(devTools, QStringLiteral("PACKWIZ_DIR")));
     console.show();
     QCoreApplication::processEvents();
@@ -2399,7 +2402,8 @@ QWidget* Panel::buildSettings()
     connect(m_devPush, &QPushButton::clicked, this, &Panel::openEditor);
     devLayout->addWidget(m_devPush, 0, Qt::AlignLeft);
 
-    devLayout->addWidget(divider(devCard));
+    auto* devDivider = divider(devCard);
+    devLayout->addWidget(devDivider);
 
     // The packwiz console is its own tool, not a second button inside a
     // developer menu: it runs commands in the pack checkout, not here.
@@ -2412,6 +2416,13 @@ QWidget* Panel::buildSettings()
     devConsole->setFixedHeight(34);
     connect(devConsole, &QPushButton::clicked, this, &Panel::openDevConsole);
     devLayout->addWidget(devConsole, 0, Qt::AlignLeft);
+    // The console comes with the developer module: a player without it sees no
+    // button at all instead of one that only reports "module not installed".
+    if (devToolsDir().isEmpty()) {
+        consoleHint->hide();
+        devConsole->hide();
+        devDivider->hide();
+    }
     m_devStatus = textLabel(QString(), 12, QFont::Normal, theme::Dim, devCard);
     m_devStatus->setWordWrap(true);
     devLayout->addWidget(m_devStatus);
