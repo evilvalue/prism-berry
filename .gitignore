@@ -72,6 +72,12 @@ flatbuild
 /packaging/codesign/
 .vtkey
 
+# Local secrets: the launcher reads settings from the environment, but a stray
+# .env in the checkout must never end up in the index.
+.env
+.env.*
+!.env.example
+
 # Developer module: only its secrets and local state are ignored, so a module
 # checkout installed as devtools/ or berry-devtools/ can be versioned safely.
 devtools/.env
