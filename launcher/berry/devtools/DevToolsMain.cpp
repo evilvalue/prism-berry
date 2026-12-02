@@ -34,6 +34,10 @@
 #include <QThread>
 #include <QTimer>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 #include <functional>
 #include <memory>
 #include <vector>
@@ -126,6 +130,35 @@ void captureShots(berry::DevToolsWindow* window, berry::BerryPublishPage* page, 
     QTimer::singleShot(700, qApp, [] { runNextShot(&shotQueue()); });
 }
 
+/// Brings the editor window forward from minimized, from behind other windows
+/// or from another desktop, and takes the focus where Windows allows it.
+void bringEditorForward(berry::DevToolsWindow* window)
+{
+    if (!window)
+        return;
+    if (window->isMinimized())
+        window->showNormal();
+    else
+        window->show();
+    window->raise();
+    window->activateWindow();
+#ifdef Q_OS_WIN
+    auto* handle = reinterpret_cast<HWND>(window->winId());
+    const HWND foreground = GetForegroundWindow();
+    const DWORD foregroundThread = foreground ? GetWindowThreadProcessId(foreground, nullptr) : 0;
+    const DWORD self = GetCurrentThreadId();
+    // Windows only lets the foreground process move focus. Attaching to its
+    // input queue for this one call is the documented way for an application
+    // that was asked to come forward to actually reach the front.
+    const bool attached = foregroundThread != 0 && foregroundThread != self &&
+                          AttachThreadInput(self, foregroundThread, TRUE);
+    BringWindowToTop(handle);
+    SetForegroundWindow(handle);
+    if (attached)
+        AttachThreadInput(self, foregroundThread, FALSE);
+#endif
+}
+
 }  // namespace
 
 int main(int argc, char* argv[])
@@ -209,16 +242,16 @@ int main(int argc, char* argv[])
     // One editor per instance, claimed before any page is built: two starts in
     // the same moment cannot both end up with a window, and the one that loses
     // leaves without touching a state file.
+    // One channel per editor build (see editorBuildTag): a window of an older
+    // build cannot answer this one, so this launcher press reaches this build.
+    const QString buildTag = berry::editorBuildTag(QCoreApplication::applicationFilePath());
+
     berry::DevToolsWindow* window = nullptr;
     std::unique_ptr<berry::EditorChannel> channel;
     if (!review) {
-        channel = std::make_unique<berry::EditorChannel>(instanceRoot, [&window] {
-            if (!window)
-                return;
+        channel = std::make_unique<berry::EditorChannel>(instanceRoot, buildTag, [&window] {
             qInfo("raise: другой запуск попросил окно вперёд");
-            window->showNormal();
-            window->raise();
-            window->activateWindow();
+            bringEditorForward(window);
         });
         bool claimed = false;
         for (int attempt = 0; attempt < 8 && !claimed; ++attempt) {
@@ -227,7 +260,7 @@ int main(int argc, char* argv[])
                 break;
             // The editor that won the race may still be building its window; it
             // answers as soon as its event loop runs.
-            if (berry::askRunningEditor(instanceRoot, 300) == berry::EditorProbe::Raised) {
+            if (berry::askRunningEditor(instanceRoot, buildTag, 300) == berry::EditorProbe::Raised) {
                 qInfo("редактор этого инстанса уже открыт: попросил его окно выйти вперёд");
                 return 0;
             }

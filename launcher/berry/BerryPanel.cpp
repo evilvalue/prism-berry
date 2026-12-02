@@ -1249,6 +1249,11 @@ bool Panel::launchDevTools()
                           .arg(QDir::toNativeSeparators(dir)));
     }
 
+    // The editor binary's own content names the channel: a window left behind
+    // by an older build owns another channel, so it can neither swallow this
+    // press nor be raised in place of today's editor.
+    const QString buildTag = berry::editorBuildTag(editor);
+
     // gameRoot is <instance>/minecraft: the editor works on the instance itself.
     const QString instanceRoot = m_instance ? QFileInfo(m_instance->gameRoot()).dir().absolutePath() : QString();
 
@@ -1256,7 +1261,9 @@ bool Panel::launchDevTools()
     // instead of starting a process that would overwrite the same state files;
     // the check asks the editor's own channel, so a hand-started exe counts too.
     if (!instanceRoot.isEmpty()) {
-        const berry::EditorProbe probe = berry::askRunningEditor(instanceRoot);
+        // The answer includes restoring the window, which can take longer than
+        // a bare pipe read: three seconds is "busy", not "stuck".
+        const berry::EditorProbe probe = berry::askRunningEditor(instanceRoot, buildTag, 3000);
         if (probe == berry::EditorProbe::Raised) {
             if (m_devStatus)
                 m_devStatus->setText(tr("Редактор уже открыт — окно поднято наверх."));
@@ -1267,23 +1274,28 @@ bool Panel::launchDevTools()
             // An editor started a moment ago owns the instance but is still
             // building its window, so it cannot answer yet. That is a start in
             // progress: a second press must not be read as a stuck editor.
-            const int age = berry::editorOwnerAgeSeconds(instanceRoot);
+            const int age = berry::editorOwnerAgeSeconds(instanceRoot, buildTag);
             if (age >= 0 && age <= 10) {
                 // The press still counts as "bring the window forward": the
                 // editor reads it as soon as its event loop starts.
-                berry::requestEditorRaise(instanceRoot);
+                berry::requestEditorRaise(instanceRoot, buildTag);
                 const QString opening = tr("Редактор сборки уже открывается — окно появится через несколько секунд.");
                 if (m_devStatus)
                     m_devStatus->setText(opening);
                 reportDevTools(QStringLiteral("opening: lock age=%1s").arg(age));
                 return true;
             }
-            // Something holds the channel and never answers. A second editor
-            // would fight over the same state file, so the developer is told
-            // what to do instead of being given a duplicate window.
-            berry::logEditorStart(QStringLiteral("start refused: channel held but silent"));
-            return refuse(tr("Редактор сборки не отвечает: закройте berry-devtools-qt.exe в диспетчере "
-                             "задач и откройте снова."));
+            // The editor owns the channel but did not answer within the wait:
+            // it is busy (a packwiz run, a publish) or stuck. A second editor
+            // would fight over the same state file and killing a publishing
+            // editor would cut its push in half, so the request is left for it
+            // to read as soon as its event loop is free again.
+            berry::requestEditorRaise(instanceRoot, buildTag);
+            berry::logEditorStart(QStringLiteral("start left to the open editor: no answer within the wait"));
+            if (m_devStatus)
+                m_devStatus->setText(tr("Редактор сборки занят — окно поднимется, как только он ответит."));
+            reportDevTools(QStringLiteral("busy: raise queued"));
+            return true;
         }
     }
 

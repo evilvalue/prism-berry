@@ -35,12 +35,20 @@ QString findDevToolsDir(const QString& dataRoot, const QString& exeDir, const QS
 /// older developer setups export, and it keeps working.
 QString devToolsOverrideDir();
 
+/// Short tag of the editor build, taken from the binary itself.
+///
+/// The channel name carries it, so a window left over from an older build
+/// cannot answer a new launcher: the launcher finds nobody on the current
+/// build's channel and starts today's editor instead of raising an interface
+/// that no longer exists. Empty for a binary that cannot be read.
+QString editorBuildTag(const QString& editorExePath);
+
 /// Name of the channel one editor process reaches another by.
 ///
-/// The instance folder (two instances — two editors) and the user, hashed into
-/// a name a pipe can carry. The launcher and the editor compute it the same
-/// way, so they cannot disagree about who is open.
-QString editorChannelName(const QString& instanceRoot);
+/// The instance folder (two instances — two editors), the user and the build
+/// tag, hashed into a name a pipe can carry. The launcher and the editor
+/// compute it the same way, so they cannot disagree about who is open.
+QString editorChannelName(const QString& instanceRoot, const QString& buildTag = QString());
 
 /// What asking the instance's editor produced.
 enum class EditorProbe {
@@ -54,15 +62,16 @@ enum class EditorProbe {
     Absent,
 };
 
-/// Asks the editor that is already open for `instanceRoot` to come forward.
-EditorProbe askRunningEditor(const QString& instanceRoot, int timeoutMs = 600);
+/// Asks the editor of the same build that is already open for `instanceRoot`
+/// to come forward.
+EditorProbe askRunningEditor(const QString& instanceRoot, const QString& buildTag = QString(), int timeoutMs = 600);
 
 /// Asks for the window without waiting for the answer.
 ///
 /// An editor that is still building its window owns the channel but reads it
 /// only when its event loop starts, so the request has to stay in the pipe
 /// instead of being dropped by a timeout.
-void requestEditorRaise(const QString& instanceRoot);
+void requestEditorRaise(const QString& instanceRoot, const QString& buildTag = QString());
 
 /// Seconds since the editor that owns `instanceRoot` took the instance, or -1
 /// when nobody owns it.
@@ -70,7 +79,7 @@ void requestEditorRaise(const QString& instanceRoot);
 /// A press that lands while an editor is still building its window finds the
 /// channel held but silent; the age tells that apart from an editor that has
 /// been stuck for a while.
-int editorOwnerAgeSeconds(const QString& instanceRoot);
+int editorOwnerAgeSeconds(const QString& instanceRoot, const QString& buildTag = QString());
 
 /// Data folder the launcher and the module share (`%APPDATA%/BerryTrip`;
 /// BERRY_DEVTOOLS_DATA moves it for tests). Both programs must agree: the
@@ -93,7 +102,7 @@ void logEditorStart(const QString& line);
 class EditorChannel
 {
 public:
-    EditorChannel(QString instanceRoot, std::function<void()> onRaise);
+    EditorChannel(QString instanceRoot, QString buildTag, std::function<void()> onRaise);
     EditorChannel(const EditorChannel&) = delete;
     EditorChannel& operator=(const EditorChannel&) = delete;
 

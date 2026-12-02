@@ -60,6 +60,19 @@ QString findDevToolsDir(const QString& dataRoot, const QString& exeDir, const QS
     return QString();
 }
 
+QString editorBuildTag(const QString& editorExePath)
+{
+    if (editorExePath.isEmpty())
+        return QString();
+    QFile file(editorExePath);
+    if (!file.open(QIODevice::ReadOnly))
+        return QString();
+    QCryptographicHash hash(QCryptographicHash::Sha1);
+    if (!hash.addData(&file))
+        return QString();
+    return QString::fromLatin1(hash.result().toHex().left(8));
+}
+
 QString devToolsOverrideDir()
 {
     const QString current = qEnvironmentVariable("BERRY_DEVTOOLS_DIR");
@@ -68,7 +81,7 @@ QString devToolsOverrideDir()
     return qEnvironmentVariable("BERRY_DEVELOPE_DIR");
 }
 
-QString editorChannelName(const QString& instanceRoot)
+QString editorChannelName(const QString& instanceRoot, const QString& buildTag)
 {
     // The canonical folder, because the launcher passes "<instance>/minecraft/.."
     // while a shortcut passes another spelling of the same instance; lower case
@@ -83,14 +96,18 @@ QString editorChannelName(const QString& instanceRoot)
     // The user goes into the hash instead of into the name: pipes cannot carry
     // arbitrary text, and nobody has to read the name.
     key = qEnvironmentVariable("USERNAME", qEnvironmentVariable("USER")) + QLatin1Char('|') + key;
+    // One channel per build: an editor of another build gets another name and
+    // is never mistaken for the window this launcher is about to open.
+    if (!buildTag.isEmpty())
+        key += QLatin1Char('|') + buildTag;
     const QByteArray hash = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha1).toHex().left(16);
     return QStringLiteral("berry-devtools-") + QString::fromLatin1(hash);
 }
 
-EditorProbe askRunningEditor(const QString& instanceRoot, int timeoutMs)
+EditorProbe askRunningEditor(const QString& instanceRoot, const QString& buildTag, int timeoutMs)
 {
     QLocalSocket socket;
-    socket.connectToServer(editorChannelName(instanceRoot));
+    socket.connectToServer(editorChannelName(instanceRoot, buildTag));
     if (!socket.waitForConnected(timeoutMs))
         return EditorProbe::Absent;
 
@@ -110,10 +127,10 @@ EditorProbe askRunningEditor(const QString& instanceRoot, int timeoutMs)
     return answered ? EditorProbe::Raised : EditorProbe::Silent;
 }
 
-void requestEditorRaise(const QString& instanceRoot)
+void requestEditorRaise(const QString& instanceRoot, const QString& buildTag)
 {
     auto* socket = new QLocalSocket;
-    socket->connectToServer(editorChannelName(instanceRoot));
+    socket->connectToServer(editorChannelName(instanceRoot, buildTag));
     if (!socket->waitForConnected(300)) {
         delete socket;
         return;
@@ -127,9 +144,9 @@ void requestEditorRaise(const QString& instanceRoot)
     QTimer::singleShot(3000, socket, &QObject::deleteLater);
 }
 
-int editorOwnerAgeSeconds(const QString& instanceRoot)
+int editorOwnerAgeSeconds(const QString& instanceRoot, const QString& buildTag)
 {
-    const QString path = QDir(devToolsDataRoot()).filePath(editorChannelName(instanceRoot) + QStringLiteral(".lock"));
+    const QString path = QDir(devToolsDataRoot()).filePath(editorChannelName(instanceRoot, buildTag) + QStringLiteral(".lock"));
     QLockFile lock(path);
     qint64 pid = 0;
     QString host;
@@ -175,15 +192,16 @@ void logEditorStart(const QString& line)
 
 namespace {
 
-QString lockPath(const QString& instanceRoot)
+QString lockPath(const QString& instanceRoot, const QString& buildTag)
 {
-    return QDir(devToolsDataRoot()).filePath(editorChannelName(instanceRoot) + QStringLiteral(".lock"));
+    return QDir(devToolsDataRoot()).filePath(editorChannelName(instanceRoot, buildTag) + QStringLiteral(".lock"));
 }
 
 }  // namespace
 
-EditorChannel::EditorChannel(QString instanceRoot, std::function<void()> onRaise)
-    : m_name(editorChannelName(instanceRoot)), m_onRaise(std::move(onRaise)), m_lock(lockPath(instanceRoot))
+EditorChannel::EditorChannel(QString instanceRoot, QString buildTag, std::function<void()> onRaise)
+    : m_name(editorChannelName(instanceRoot, buildTag)), m_onRaise(std::move(onRaise)),
+      m_lock(lockPath(instanceRoot, buildTag))
 {
 }
 
@@ -212,11 +230,15 @@ void EditorChannel::accept()
                 return;
             if (!socket->readAll().startsWith("raise"))
                 return;
-            if (m_onRaise)
-                m_onRaise();
+            // Answer before moving the window: raising it can take a few seconds
+            // while Windows hands the focus over, and the launcher only needs to
+            // know that this editor owns the instance. A late answer would be
+            // read as "busy" and the press reported wrong.
             socket->write("ok\n");
             socket->flush();
             socket->disconnectFromServer();
+            if (m_onRaise)
+                m_onRaise();
         };
         QObject::connect(socket, &QLocalSocket::readyRead, socket, answer);
         // A start that raced this editor may have written before the window
