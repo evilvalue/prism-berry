@@ -251,7 +251,8 @@ int runSelfTest(BerryPublishPage* page, DevToolsWindow* window, const QString& d
                           QStringLiteral("openModule"), QStringLiteral("quit"),
                           QStringLiteral("publish"), QStringLiteral("publishClient"),
                           QStringLiteral("publishServer"), QStringLiteral("stop"),
-                          QStringLiteral("backups"), QStringLiteral("console"),
+                          QStringLiteral("backups"), QStringLiteral("snapshots"),
+                          QStringLiteral("console"),
                           QStringLiteral("help"),    QStringLiteral("readme"),
                           QStringLiteral("about") };
     for (int index = 0; index < titles.size(); ++index)

@@ -564,6 +564,14 @@ void BerryPublishPage::buildUi()
     footer->addWidget(m_backups);
     updateBackupsButton();
 
+    m_snapshots = new QPushButton(tr("Снапшоты"), this);
+    m_snapshots->setFixedHeight(34);
+    m_snapshots->setToolTip(tr("Снимки самой сборки: что получили игроки и сервер. "
+                               "Можно сделать, скопировать и отправить снова — по сторонам отдельно"));
+    connect(m_snapshots, &QPushButton::clicked, this, &BerryPublishPage::openSnapshots);
+    footer->addWidget(m_snapshots);
+    updateSnapshotsButton();
+
     auto* console = new QPushButton(tr("Консоль"), this);
     console->setFixedHeight(34);
     console->setToolTip(tr("Команды packwiz в папке сборки: скачать мод, обновить пак (Ctrl+`)"));
@@ -2660,6 +2668,233 @@ void BerryPublishPage::updateBackupsButton()
     m_backups->setText(count > 0 ? tr("Бекапы (%1)").arg(count) : tr("Бекапы"));
 }
 
+QString BerryPublishPage::snapshotsDir() const
+{
+    if (m_devToolsDir.isEmpty())
+        return QString();
+    return QDir(m_devToolsDir).filePath(QStringLiteral("snapshots"));
+}
+
+void BerryPublishPage::updateSnapshotsButton()
+{
+    if (!m_snapshots)
+        return;
+    const QString root = snapshotsDir();
+    int count = 0;
+    if (!root.isEmpty())
+        count = readBackups(QDir(root)).size();
+    m_snapshots->setText(count > 0 ? tr("Снапшоты (%1)").arg(count) : tr("Снапшоты"));
+}
+
+void BerryPublishPage::openSnapshots()
+{
+    const QString root = snapshotsDir();
+    if (root.isEmpty()) {
+        setStatus(tr("Снапшоты доступны только там, где установлен модуль разработчика."), theme::Warn);
+        return;
+    }
+    QDir().mkpath(root);
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Снапшоты сборки"));
+    dialog.setMinimumSize(760, 380);
+    dialog.resize(940, 480);
+    auto* layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(12, 12, 12, 12);
+    layout->setSpacing(8);
+
+    auto* hint = new QLabel(tr("Снапшот — это сама сборка, которая уходит игрокам: моды, конфиги, ресурспаки, "
+                               "шейдеры, эмоции и оба архива установки, плюс jar-ы для сервера. Копия хранится "
+                               "отдельно от пака, поэтому её можно отправить снова и по сторонам отдельно: "
+                               "«Опубликовать клиент» обновляет пак и архивы у всех игроков, «Опубликовать сервер» "
+                               "заливает jar-ы на сервер по SFTP из .env."),
+                            &dialog);
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+
+    auto* list = new QTreeWidget(&dialog);
+    list->setColumnCount(6);
+    list->setHeaderLabels({ tr("Когда"), tr("Пак"), tr("Коммит"), tr("Клиент"), tr("Сервер"), tr("Объём") });
+    list->setRootIsDecorated(false);
+    list->setUniformRowHeights(true);
+    list->setAlternatingRowColors(true);
+    list->setSelectionMode(QAbstractItemView::SingleSelection);
+    list->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    list->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    for (int column = 1; column < 6; ++column)
+        list->header()->setSectionResizeMode(column, QHeaderView::ResizeToContents);
+    layout->addWidget(list, 1);
+
+    auto* empty = new QLabel(tr("Снапшотов ещё нет: сделай снимок кнопкой «Снимок сейчас»."), &dialog);
+    empty->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
+    layout->addWidget(empty);
+
+    auto* buttons = new QHBoxLayout();
+    buttons->setSpacing(8);
+    auto* create = new QPushButton(tr("Снимок сейчас"), &dialog);
+    auto* openFolder = new QPushButton(tr("Открыть папку"), &dialog);
+    auto* copy = new QPushButton(tr("Копировать"), &dialog);
+    auto* remove = new QPushButton(tr("Удалить"), &dialog);
+    auto* close = new QPushButton(tr("Закрыть"), &dialog);
+    auto* pushClient = new QPushButton(tr("Опубликовать клиент"), &dialog);
+    auto* pushServer = new QPushButton(tr("Опубликовать сервер"), &dialog);
+    pushClient->setObjectName(QStringLiteral("primary"));
+    buttons->addWidget(create);
+    buttons->addWidget(copy);
+    buttons->addWidget(openFolder);
+    buttons->addStretch(1);
+    buttons->addWidget(remove);
+    buttons->addWidget(pushClient);
+    buttons->addWidget(pushServer);
+    buttons->addWidget(close);
+    layout->addLayout(buttons);
+
+    const QDir dir(root);
+    auto fill = [&] {
+        list->clear();
+        const QVector<BackupEntry> entries = readBackups(dir);
+        for (const BackupEntry& entry : entries) {
+            const QJsonObject pushed = entry.meta.value(QStringLiteral("pushed")).toObject();
+            const QJsonObject client = pushed.value(QStringLiteral("client")).toObject();
+            const QJsonObject server = pushed.value(QStringLiteral("server")).toObject();
+            const bool dirty = entry.meta.value(QStringLiteral("dirty")).toBool();
+
+            auto* row = new QTreeWidgetItem(list);
+            row->setText(0, entry.meta.value(QStringLiteral("time")).toString(entry.name));
+            row->setText(1, entry.meta.value(QStringLiteral("version")).toString());
+            row->setText(2, entry.meta.value(QStringLiteral("commit")).toString());
+            row->setText(3, client.isEmpty() ? tr("не отправлен")
+                                             : tr("опубликован %1").arg(client.value(QStringLiteral("time")).toString()));
+            row->setText(4, server.isEmpty()
+                               ? tr("не отправлен")
+                               : tr("%1 jar · %2").arg(server.value(QStringLiteral("uploaded")).toInt())
+                                     .arg(server.value(QStringLiteral("time")).toString()));
+            row->setText(5, humanSize(static_cast<qint64>(entry.meta.value(QStringLiteral("bytes")).toDouble())));
+            row->setForeground(3, client.isEmpty() ? theme::Muted : theme::Ok);
+            row->setForeground(4, server.isEmpty() ? theme::Muted : theme::Ok);
+
+            QStringList tip{ QDir::toNativeSeparators(dir.filePath(entry.name)) };
+            const QString note = entry.meta.value(QStringLiteral("note")).toString();
+            if (!note.isEmpty())
+                tip << note;
+            tip << tr("Файлов: %1 · jar: %2")
+                       .arg(entry.meta.value(QStringLiteral("files")).toInt())
+                       .arg(entry.meta.value(QStringLiteral("mods")).toInt());
+            if (dirty)
+                tip << tr("В паке были неотправленные правки: клиент получит их после публикации.");
+            const QString copiedFrom = entry.meta.value(QStringLiteral("copiedFrom")).toString();
+            if (!copiedFrom.isEmpty())
+                tip << tr("Копия снапшота %1").arg(copiedFrom);
+            row->setToolTip(0, tip.join(QLatin1Char('\n')));
+            row->setData(0, Qt::UserRole, entry.name);
+        }
+        const bool has = list->topLevelItemCount() > 0;
+        empty->setVisible(!has);
+        for (QPushButton* button : { copy, remove, pushClient, pushServer })
+            button->setEnabled(has);
+        if (has)
+            list->setCurrentItem(list->topLevelItem(0));
+    };
+
+    connect(close, &QPushButton::clicked, &dialog, &QDialog::reject);
+    connect(create, &QPushButton::clicked, &dialog, [this, &dialog] {
+        dialog.accept();
+        snapshotBuildNow();
+    });
+    connect(openFolder, &QPushButton::clicked, &dialog, [this, root] { openPath(root); });
+    connect(copy, &QPushButton::clicked, &dialog, [this, list, &dialog] {
+        QTreeWidgetItem* row = list->currentItem();
+        if (!row)
+            return;
+        const QString name = row->data(0, Qt::UserRole).toString();
+        dialog.accept();
+        copySnapshot(name);
+    });
+    connect(remove, &QPushButton::clicked, &dialog, [this, dir, list, &dialog, fill] {
+        QTreeWidgetItem* row = list->currentItem();
+        if (!row)
+            return;
+        const QString name = row->data(0, Qt::UserRole).toString();
+        const auto answer = QMessageBox::question(&dialog, tr("Удалить снапшот"),
+                                                  tr("Снапшот «%1» будет удалён. Пак, инстанс и то, что уже "
+                                                     "получили игроки, это не затронет.")
+                                                      .arg(row->text(0)),
+                                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes)
+            return;
+        if (!QDir(dir.filePath(name)).removeRecursively()) {
+            QMessageBox::warning(&dialog, tr("Удалить снапшот"),
+                                 tr("Не удалось удалить «%1»: файлы снапшота заняты.").arg(row->text(0)));
+            return;
+        }
+        fill();
+        updateSnapshotsButton();
+    });
+    connect(pushClient, &QPushButton::clicked, &dialog, [this, list, &dialog] {
+        QTreeWidgetItem* row = list->currentItem();
+        if (!row)
+            return;
+        dialog.accept();
+        pushSnapshot(row->data(0, Qt::UserRole).toString(), QStringLiteral("client"));
+    });
+    connect(pushServer, &QPushButton::clicked, &dialog, [this, list, &dialog] {
+        QTreeWidgetItem* row = list->currentItem();
+        if (!row)
+            return;
+        dialog.accept();
+        pushSnapshot(row->data(0, Qt::UserRole).toString(), QStringLiteral("server"));
+    });
+
+    fill();
+    dialog.exec();
+}
+
+void BerryPublishPage::snapshotBuildNow()
+{
+    if (m_publishing || m_devToolsDir.isEmpty())
+        return;
+    runScript({ QStringLiteral("-SnapshotNow") }, tr("Снимаю текущую сборку…"),
+              tr("Снапшот готов — он в «Снапшотах», оттуда его можно отправить снова."),
+              tr("Снимок остановился с кодом %1 — смотри лог ниже."), false);
+}
+
+void BerryPublishPage::pushSnapshot(const QString& name, const QString& side)
+{
+    if (m_publishing || m_devToolsDir.isEmpty())
+        return;
+    if (m_instance && m_instance->isRunning()) {
+        setStatus(tr("Закрой Minecraft: публикация снапшота меняет файлы сборки."), theme::Warn);
+        return;
+    }
+    const bool client = side == QLatin1String("client");
+    const QString question = client
+        ? tr("Снапшот «%1» станет текущей сборкой: пак, архивы установки и коммит. "
+             "Все игроки получат его при следующем запуске. Продолжить?")
+        : tr("Jar-ы снапшота «%1» будут залиты на сервер по SFTP. Пак и игроки не изменятся. "
+             "Продолжить?");
+    const auto answer = QMessageBox::question(this, client ? tr("Опубликовать клиент") : tr("Опубликовать сервер"),
+                                              question.arg(name), QMessageBox::Yes | QMessageBox::No,
+                                              QMessageBox::No);
+    if (answer != QMessageBox::Yes)
+        return;
+
+    runScript({ QStringLiteral("-PushSnapshot"), name, QStringLiteral("-Side"), side },
+              client ? tr("Отправляю снапшот %1 игрокам…").arg(name)
+                     : tr("Заливаю jar-ы снапшота %1 на сервер…").arg(name),
+              client ? tr("Готово: игроки получат сборку при следующем запуске.")
+                     : tr("Готово: сервер получил jar-ы снапшота."),
+              tr("Отправка остановилась с кодом %1 — смотри лог ниже."), client);
+}
+
+void BerryPublishPage::copySnapshot(const QString& name)
+{
+    if (m_publishing || m_devToolsDir.isEmpty())
+        return;
+    runScript({ QStringLiteral("-CopySnapshot"), name }, tr("Копирую снапшот %1…").arg(name),
+              tr("Копия готова — она в «Снапшотах» с текущим временем."),
+              tr("Копирование остановилось с кодом %1 — смотри лог ниже."), false);
+}
+
 void BerryPublishPage::snapshotNow()
 {
     if (m_publishing || m_devToolsDir.isEmpty())
@@ -2800,6 +3035,14 @@ void BerryPublishPage::showBackups()
     openBackups();
 }
 
+void BerryPublishPage::showSnapshots()
+{
+    record(QStringLiteral("snapshots"));
+    if (m_selfTestMode)
+        return;
+    openSnapshots();
+}
+
 void BerryPublishPage::showConsole()
 {
     record(QStringLiteral("console"));
@@ -2934,6 +3177,8 @@ void BerryPublishPage::setBusy(bool busy)
         m_pushServer->setEnabled(!busy);
     if (m_pushClient)
         m_pushClient->setEnabled(!busy);
+    if (m_snapshots)
+        m_snapshots->setEnabled(!busy);
 
     if (busy) {
         if (m_publish)
@@ -2949,6 +3194,7 @@ void BerryPublishPage::setBusy(bool busy)
         m_stop->hide();
     refreshSummary();
     updateBackupsButton();
+    updateSnapshotsButton();
     // A side push changes what is live, so both lists and the current-build
     // line are read again as soon as the script ends.
     refreshReleases();

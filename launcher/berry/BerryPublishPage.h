@@ -80,6 +80,9 @@ class BerryPublishPage : public QWidget, public BasePage {
     void refreshAll();
     void focusSearch();
     void showBackups();
+    /// Build snapshots: what players and the server receive, each side
+    /// separately, with create/copy/push/delete.
+    void showSnapshots();
     void showConsole();
     void publishAll();
     void publishServer();
@@ -198,6 +201,14 @@ class BerryPublishPage : public QWidget, public BasePage {
     bool writeSelection();
     void publish();
 
+    // --- build snapshots (the published pack, not the instance) --------
+    void openSnapshots();
+    void snapshotBuildNow();
+    void pushSnapshot(const QString& name, const QString& side);
+    void copySnapshot(const QString& name);
+    QString snapshotsDir() const;
+    void updateSnapshotsButton();
+
     // --- instance backups ---------------------------------------------
     void openBackups();
     void restoreBackup(const QString& name);
@@ -292,6 +303,7 @@ class BerryPublishPage : public QWidget, public BasePage {
     QStringList m_selfTestLog;
     void record(const QString& id);
     QPushButton* m_backups = nullptr;
+    QPushButton* m_snapshots = nullptr;
     QPushButton* m_all = nullptr;
     QPushButton* m_none = nullptr;
     QLabel* m_serverStatus = nullptr;

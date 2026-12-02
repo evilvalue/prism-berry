@@ -181,6 +181,11 @@ void DevToolsWindow::buildMenus()
     backups->setShortcut(shortcuts::key(QStringLiteral("backups")));
     connect(backups, &QAction::triggered, m_page, &BerryPublishPage::showBackups);
 
+    auto* snapshots = buildMenu->addAction(tr("Снапшоты сборки"));
+    snapshots->setObjectName(QStringLiteral("act.snapshots"));
+    snapshots->setToolTip(tr("Снимки того, что получили игроки и сервер: сделать, скопировать, отправить снова"));
+    connect(snapshots, &QAction::triggered, m_page, &BerryPublishPage::showSnapshots);
+
     auto* console = buildMenu->addAction(tr("Консоль packwiz"));
     console->setObjectName(QStringLiteral("act.console"));
     console->setShortcut(shortcuts::key(QStringLiteral("console")));
