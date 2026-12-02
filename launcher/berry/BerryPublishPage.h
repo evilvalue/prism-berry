@@ -18,6 +18,13 @@
 
 #include "ui/pages/BasePage.h"
 
+namespace berry {
+namespace devtools {
+class Instance;
+}
+}  // namespace berry
+
+class QDialog;
 class QCheckBox;
 class QComboBox;
 class QLabel;
@@ -28,7 +35,6 @@ class QPushButton;
 class QTabWidget;
 class QTreeWidget;
 class QTreeWidgetItem;
-class MinecraftInstance;
 
 namespace berry {
 
@@ -42,7 +48,7 @@ class BerryPublishPage : public QWidget, public BasePage {
     Q_OBJECT
 
    public:
-    explicit BerryPublishPage(MinecraftInstance* instance, QWidget* parent = nullptr);
+    explicit BerryPublishPage(devtools::Instance* instance, QWidget* parent = nullptr);
 
     QString id() const override { return QStringLiteral("berry_publish"); }
     QString displayName() const override { return tr("Публикация"); }
@@ -56,9 +62,62 @@ class BerryPublishPage : public QWidget, public BasePage {
     /// Development hook: renders the change preview instead of the file list.
     void showPreviewTab();
 
+    /// Selects one of the tabs by index: used by the module's --shot run to
+    /// capture every area of the editor without a mouse.
+    void showTab(int index);
+
+    /// Saves the backups dialog to `path` instead of opening it, then returns.
+    /// The module's review run uses it to prove the snapshot list renders.
+    void captureBackups(const QString& path);
+
     /// Directory of the separately installed developer module (push.ps1 and
     /// .env), or empty when it is not installed.
     static QString devToolsDir();
+
+    /// The actions the module window's menu and keyboard bind to. They are the
+    /// same slots the buttons run, so a click and a combination never do two
+    /// different things.
+    void refreshAll();
+    void focusSearch();
+    void showBackups();
+    void showConsole();
+    void publishAll();
+    void publishServer();
+    void publishClient();
+    /// Stops a running push.ps1 instead of waiting for a stuck SFTP upload.
+    void stopRunning();
+    /// Space on the file list: ticks the current row the way a click does.
+    void toggleCurrentRow();
+    bool isBusy() const { return m_publishing; }
+    /// Version from the pack's pack.toml, for the window header.
+    QString packVersion() const;
+    /// Esc in the editor: clears the search when it has text, otherwise the
+    /// window closes. Returns true when the key was used here.
+    bool escape();
+    QStringList tabTitles() const;
+    QString instanceRoot() const { return m_gameRoot; }
+    QString moduleDir() const { return m_devToolsDir; }
+
+    /// Self-test hooks (module's --self-test). With the mode on, publishing,
+    /// uploading, stopping a process, opening dialogs and opening folders are
+    /// recorded by id instead of carried out: the point is to prove the key or
+    /// menu item reached its handler, not to do the work twice.
+    void setSelfTest(bool on);
+    QStringList selfTestLog() const { return m_selfTestLog; }
+    /// Focuses the file list, where Space is bound.
+    void focusFileList();
+    void setSearchText(const QString& text);
+    QString searchText() const;
+    /// Opens a folder or file, or records the request in self-test mode.
+    void openPath(const QString& path);
+
+    /// Package folder the editor writes to (PACKWIZ_DIR from the module's .env).
+    QString packRoot() const { return m_packRoot; }
+
+   signals:
+    /// Emitted when a script starts and ends, so the window can disable the
+    /// actions that would start a second one.
+    void busyChanged(bool busy);
 
    private:
     enum Category {
@@ -103,6 +162,17 @@ class BerryPublishPage : public QWidget, public BasePage {
     QWidget* buildFilesPage();
     QWidget* buildClientsPage();
     QWidget* buildPreviewPage();
+    QWidget* buildReleasesPage();
+    QWidget* buildServerPage();
+
+    // --- published builds (server and client kept apart) ----------------
+    /// Fills the «Публикации» tab from publish-history.json: one list of what
+    /// went to the server and one of what players update from, plus the build
+    /// that is live right now.
+    void refreshReleases();
+    /// Pushes one side only: "server" uploads the pack's jars over SFTP,
+    /// "client" rewrites the pack and commits it, leaving the other side alone.
+    void pushSide(const QString& side);
 
     // --- optional client mods and managed options ----------------------
     /// Reads berry-clients.json from the pack into the editor tables.
@@ -171,7 +241,7 @@ class BerryPublishPage : public QWidget, public BasePage {
 
     /// The instance being published from. Needed only to refuse a publish
     /// while the game has the pack files open.
-    MinecraftInstance* m_instance = nullptr;
+    devtools::Instance* m_instance = nullptr;
     QString m_gameRoot;
     QString m_packRoot;
     /// The folder that is published to players (PUBLISH_DIR in the module's .env).
@@ -213,9 +283,26 @@ class BerryPublishPage : public QWidget, public BasePage {
     QPlainTextEdit* m_log = nullptr;
     QCheckBox* m_confirm = nullptr;
     QPushButton* m_publish = nullptr;
+    /// Appears next to «Опубликовать» only while a script runs: a publish that
+    /// hangs on SFTP must be stoppable without killing the editor.
+    QPushButton* m_stop = nullptr;
+    QProcess* m_process = nullptr;
+    bool m_stopped = false;
+    bool m_selfTestMode = false;
+    QStringList m_selfTestLog;
+    void record(const QString& id);
     QPushButton* m_backups = nullptr;
     QPushButton* m_all = nullptr;
     QPushButton* m_none = nullptr;
+    QLabel* m_serverStatus = nullptr;
+    QLabel* m_releaseCurrent = nullptr;
+    QLabel* m_releaseStatus = nullptr;
+    QTreeWidget* m_releaseServer = nullptr;
+    QTreeWidget* m_releaseClient = nullptr;
+    QPushButton* m_releaseHistory = nullptr;
+    QPushButton* m_pushServer = nullptr;
+    QPushButton* m_pushClient = nullptr;
+    QString m_shotFile;
     bool m_populating = false;
 };
 

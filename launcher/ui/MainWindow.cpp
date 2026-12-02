@@ -47,7 +47,19 @@
 #include "ui_MainWindow.h"
 
 #ifdef BERRY_SOLO
+#include "berry/BerryDevTools.h"
 #include "berry/BerryPanel.h"
+
+namespace {
+// The pack editor belongs to the developer module: without push.ps1 next to the
+// launcher there is no editor to open, from the BerryTrip panel or from here.
+bool packEditorAvailable()
+{
+    return !berry::findDevToolsDir(APPLICATION->dataRoot(), QCoreApplication::applicationDirPath(),
+                                   berry::devToolsOverrideDir())
+                .isEmpty();
+}
+}  // namespace
 #endif
 
 #include <QDir>
@@ -1438,6 +1450,17 @@ void MainWindow::on_actionEditInstance_triggered()
     if (!m_selectedInstance)
         return;
 
+#ifdef BERRY_SOLO
+    if (!packEditorAvailable()) {
+        CustomMessageBox::selectable(this, tr("Редактор сборки"),
+                                     tr("Редактор сборки — отдельная программа модуля разработчика BerryTrip. "
+                                        "Открой его из настроек лаунчера: «Сборка» → «Открыть редактор сборки»."),
+                                     QMessageBox::Information)
+            ->show();
+        return;
+    }
+#endif
+
     if (m_selectedInstance->canEdit()) {
         APPLICATION->showInstanceWindow(m_selectedInstance);
     } else {
@@ -1653,6 +1676,16 @@ void MainWindow::instanceActivated(QModelIndex index)
         return;
 
     if (APPLICATION->settings()->get("EditInstanceOnDoubleClick").toBool()) {
+#ifdef BERRY_SOLO
+        if (!packEditorAvailable()) {
+            CustomMessageBox::selectable(this, tr("Редактор сборки"),
+                                         tr("Редактор сборки — отдельная программа модуля разработчика BerryTrip. "
+                                            "Открой его из настроек лаунчера: «Сборка» → «Открыть редактор сборки»."),
+                                         QMessageBox::Information)
+                ->show();
+            return;
+        }
+#endif
         if (inst->canEdit()) {
             APPLICATION->showInstanceWindow(inst);
         } else {

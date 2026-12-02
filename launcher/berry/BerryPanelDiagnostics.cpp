@@ -64,13 +64,11 @@
 #include "berry/BerryInstance.h"
 #include "berry/BerryPackSync.h"
 #include "berry/BerryPing.h"
-#include "berry/BerryPublishPage.h"
 #include "berry/BerryServers.h"
 #include "berry/BerrySkin.h"
 #include "berry/BerrySkin3D.h"
 #include "berry/BerryTweaks.h"
 #include "berry/BerryUpdater.h"
-#include "berry/DevConsole.h"
 #include "minecraft/MinecraftInstance.h"
 #include "minecraft/launch/MinecraftTarget.h"
 

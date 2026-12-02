@@ -9,14 +9,26 @@
 
 #include "berry/BerryDevTools.h"
 
+#include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QStandardPaths>
 #include <QStringList>
+#include <QTextStream>
 
 namespace berry {
 
 QString findDevToolsDir(const QString& dataRoot, const QString& exeDir, const QString& overrideDir)
 {
+    // Review hook: report "module not installed" without moving a real
+    // installation, so the player view can be captured and inspected.
+    if (qEnvironmentVariableIsSet("BERRY_DEVTOOLS_OFF"))
+        return QString();
+
     QStringList candidates;
     if (!overrideDir.isEmpty())
         candidates << overrideDir;
@@ -53,6 +65,125 @@ QString devToolsOverrideDir()
     if (!current.isEmpty())
         return current;
     return qEnvironmentVariable("BERRY_DEVELOPE_DIR");
+}
+
+QString editorChannelName(const QString& instanceRoot)
+{
+    // The canonical folder, because the launcher passes "<instance>/minecraft/.."
+    // while a shortcut passes another spelling of the same instance; lower case
+    // on Windows, where it does not matter to the filesystem but does to a name.
+    QString key = QFileInfo(instanceRoot).canonicalFilePath();
+    if (key.isEmpty())
+        key = QDir(instanceRoot).absolutePath();
+#ifdef Q_OS_WIN
+    key = key.toLower();
+#endif
+
+    // The user goes into the hash instead of into the name: pipes cannot carry
+    // arbitrary text, and nobody has to read the name.
+    key = qEnvironmentVariable("USERNAME", qEnvironmentVariable("USER")) + QLatin1Char('|') + key;
+    const QByteArray hash = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha1).toHex().left(16);
+    return QStringLiteral("berry-devtools-") + QString::fromLatin1(hash);
+}
+
+EditorProbe askRunningEditor(const QString& instanceRoot, int timeoutMs)
+{
+    QLocalSocket socket;
+    socket.connectToServer(editorChannelName(instanceRoot));
+    if (!socket.waitForConnected(timeoutMs))
+        return EditorProbe::Absent;
+
+    socket.write("raise\n");
+    if (!socket.waitForBytesWritten(timeoutMs)) {
+        socket.abort();
+        return EditorProbe::Silent;
+    }
+    // An editor that is only busy answers at once; one that is stuck holds the
+    // channel and never answers, which is a different story for the caller.
+    if (!socket.waitForReadyRead(timeoutMs)) {
+        socket.abort();
+        return EditorProbe::Silent;
+    }
+    const bool answered = socket.readAll().startsWith("ok");
+    socket.disconnectFromServer();
+    return answered ? EditorProbe::Raised : EditorProbe::Silent;
+}
+
+QString devToolsDataRoot()
+{
+    const QString override = qEnvironmentVariable("BERRY_DEVTOOLS_DATA");
+    if (!override.isEmpty())
+        return QDir::fromNativeSeparators(override);
+
+#ifdef Q_OS_WIN
+    // The launcher keeps its data in %APPDATA%\BerryTrip. Qt's generic data
+    // location is Local on Windows, and a module looking there would search a
+    // folder the launcher never writes to.
+    const QString roaming = qEnvironmentVariable("APPDATA");
+    if (!roaming.isEmpty())
+        return QDir(roaming).filePath(QStringLiteral("BerryTrip"));
+#endif
+
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    return QDir(base).filePath(QStringLiteral("BerryTrip"));
+}
+
+void logEditorStart(const QString& line)
+{
+    if (line.isEmpty())
+        return;
+    const QString dataRoot = devToolsDataRoot();
+    QDir().mkpath(dataRoot);
+    QFile file(QDir(dataRoot).filePath(QStringLiteral("berry-devtools.log")));
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text))
+        return;
+    QTextStream(&file) << QDateTime::currentDateTime().toString(Qt::ISODate) << ' ' << line << '\n';
+}
+
+namespace {
+
+QString lockPath(const QString& instanceRoot)
+{
+    return QDir(devToolsDataRoot()).filePath(editorChannelName(instanceRoot) + QStringLiteral(".lock"));
+}
+
+}  // namespace
+
+EditorChannel::EditorChannel(QString instanceRoot, std::function<void()> onRaise)
+    : m_name(editorChannelName(instanceRoot)), m_onRaise(std::move(onRaise)), m_lock(lockPath(instanceRoot))
+{
+}
+
+bool EditorChannel::claim()
+{
+    // A killed editor leaves the lock file behind, but QLockFile writes its pid
+    // into it and takes over a lock whose process is gone, so a crash never
+    // blocks the next start.
+    if (!m_lock.tryLock(0))
+        return false;
+
+    if (m_server.listen(m_name))
+        QObject::connect(&m_server, &QLocalServer::newConnection, &m_server, [this] { accept(); });
+    else
+        qWarning("канал редактора не создан (%s): окно откроется без поднятия наверх",
+                 qUtf8Printable(m_server.errorString()));
+    return true;
+}
+
+void EditorChannel::accept()
+{
+    while (QLocalSocket* socket = m_server.nextPendingConnection()) {
+        QObject::connect(socket, &QLocalSocket::disconnected, socket, &QLocalSocket::deleteLater);
+        QObject::connect(socket, &QLocalSocket::readyRead, socket, [this, socket] {
+            if (!socket->readAll().startsWith("raise"))
+                return;
+            if (m_onRaise)
+                m_onRaise();
+            socket->write("ok\n");
+            socket->flush();
+            socket->disconnectFromServer();
+        });
+    }
 }
 
 }  // namespace berry

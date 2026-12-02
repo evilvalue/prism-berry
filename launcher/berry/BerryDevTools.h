@@ -9,7 +9,11 @@
 
 #pragma once
 
+#include <QLocalServer>
+#include <QLockFile>
 #include <QString>
+
+#include <functional>
 
 namespace berry {
 
@@ -17,7 +21,8 @@ namespace berry {
 ///
 /// The module is not part of the launcher build: it is installed next to the
 /// launcher or into its data folder, and its absence is exactly what hides the
-/// publishing page and the packwiz console from players.
+/// build editor card from players. The launcher starts the module's own
+/// `berry-devtools-qt.exe` and contains no editor code of its own.
 ///
 /// `dataRoot` is the launcher's data folder, `exeDir` the folder of the
 /// executable and `overrideDir` the value of BERRY_DEVTOOLS_DIR (may be empty).
@@ -29,5 +34,64 @@ QString findDevToolsDir(const QString& dataRoot, const QString& exeDir, const QS
 /// BERRY_DEVTOOLS_DIR is the current name; BERRY_DEVELOPE_DIR is the legacy one
 /// older developer setups export, and it keeps working.
 QString devToolsOverrideDir();
+
+/// Name of the channel one editor process reaches another by.
+///
+/// The instance folder (two instances — two editors) and the user, hashed into
+/// a name a pipe can carry. The launcher and the editor compute it the same
+/// way, so they cannot disagree about who is open.
+QString editorChannelName(const QString& instanceRoot);
+
+/// What asking the instance's editor produced.
+enum class EditorProbe {
+    /// An editor answered and is now in front: start nothing.
+    Raised,
+    /// The channel is taken, but nothing answered in time: a stuck editor or a
+    /// stale pipe. A second editor would fight over the same state file, so the
+    /// caller tells the developer what to do instead.
+    Silent,
+    /// Nobody is listening: start one.
+    Absent,
+};
+
+/// Asks the editor that is already open for `instanceRoot` to come forward.
+EditorProbe askRunningEditor(const QString& instanceRoot, int timeoutMs = 600);
+
+/// Data folder the launcher and the module share (`%APPDATA%/BerryTrip`;
+/// BERRY_DEVTOOLS_DATA moves it for tests). Both programs must agree: the
+/// module log and the editor's state live there.
+QString devToolsDataRoot();
+
+/// Appends one line to the module's own log (`<dataRoot>/berry-devtools.log`).
+///
+/// The launcher writes there too, so a start it refused leaves the same trail
+/// as one the editor refuses itself.
+void logEditorStart(const QString& line);
+
+/// The open editor's side of the channel: it owns the instance while it runs
+/// and calls `onRaise` when another start asks for the window.
+///
+/// Ownership is a lock file next to the module log, not the pipe: Windows gives
+/// a second process another instance of the same pipe name, so two editors
+/// started in the same moment both believe they own it. The pipe only carries
+/// "come to the front".
+class EditorChannel
+{
+public:
+    EditorChannel(QString instanceRoot, std::function<void()> onRaise);
+    EditorChannel(const EditorChannel&) = delete;
+    EditorChannel& operator=(const EditorChannel&) = delete;
+
+    /// False when another editor already owns this instance.
+    bool claim();
+
+private:
+    void accept();
+
+    QString m_name;
+    std::function<void()> m_onRaise;
+    QLocalServer m_server;
+    QLockFile m_lock;
+};
 
 }  // namespace berry

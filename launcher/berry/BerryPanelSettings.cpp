@@ -9,6 +9,7 @@
 
 #include "berry/BerryPanel.h"
 #include "berry/BerryPanelUi.h"
+#include "berry/BerryShortcuts.h"
 
 #include <QAction>
 #include <QApplication>
@@ -63,13 +64,11 @@
 #include "berry/BerryInstance.h"
 #include "berry/BerryPackSync.h"
 #include "berry/BerryPing.h"
-#include "berry/BerryPublishPage.h"
 #include "berry/BerryServers.h"
 #include "berry/BerrySkin.h"
 #include "berry/BerrySkin3D.h"
 #include "berry/BerryTweaks.h"
 #include "berry/BerryUpdater.h"
-#include "berry/DevConsole.h"
 #include "minecraft/MinecraftInstance.h"
 #include "minecraft/launch/MinecraftTarget.h"
 
@@ -181,6 +180,7 @@ QWidget* Panel::buildSettings()
         if (path.isEmpty())
             return;
         m_javaPath->setText(QDir::toNativeSeparators(path));
+        m_javaPath->setToolTip(m_javaPath->text());
         onJavaEdited();
     });
     auto* autoJava = button(tr("Авто"), javaCard, Button::Ghost);
@@ -233,52 +233,39 @@ QWidget* Panel::buildSettings()
     actionsLayout->addWidget(m_settingsStatus);
     right->addWidget(actionsCard);
 
-    // The build editor: Prism's "Edit Instance" pages plus the publish page.
-    // The editor is a normal action for every player; publishing and the
-    // packwiz console come with the separately installed developer module.
-    auto* devCard = new Card(Card::Flat, content);
-    auto* devLayout = new QVBoxLayout(devCard);
-    devLayout->setContentsMargins(20, 18, 20, 18);
-    devLayout->setSpacing(10);
-    devLayout->addWidget(sectionTitle(tr("Сборка"), devCard));
-    auto* devHint = textLabel(tr("Одно окно со всем содержимым сборки — как «Изменить» в Prism, только "
-                                 "по-русски: версия и загрузчик, моды, конфиги, ресурспаки, шейдеры, "
-                                 "миры, серверы и настройки. Публикация обновления — там же, на странице "
-                                 "«Публикация»; она есть там, где установлен модуль разработчика."),
-                              12, QFont::Normal, theme::Dim, devCard);
-    devHint->setWordWrap(true);
-    devLayout->addWidget(devHint);
-    m_devPush = button(tr("Редактор сборки"), devCard, Button::Primary, theme::Icon::Sliders, true);
-    m_devPush->setFixedHeight(36);
-    m_devPush->setToolTip(tr("Открыть редактор сборки"));
-    connect(m_devPush, &QPushButton::clicked, this, &Panel::openEditor);
-    devLayout->addWidget(m_devPush, 0, Qt::AlignLeft);
-
-    auto* devDivider = divider(devCard);
-    devLayout->addWidget(devDivider);
-
-    // The packwiz console is its own tool, not a second button inside a
-    // developer menu: it runs commands in the pack checkout, not here.
-    auto* consoleHint = textLabel(tr("Консоль packwiz — отдельно от редактора: скачать мод, обновить пак "
-                                     "и посмотреть вывод команд в папке сборки."),
+    // The build editor is a separate program in the developer module. The card
+    // is one button: the launcher finds the module and starts it, and contains
+    // none of the editor, publishing, backup or console logic itself. Without
+    // push.ps1 there is no card at all, so players see no trace of it.
+    const QString moduleDir = devToolsDir();
+    if (!moduleDir.isEmpty()) {
+        auto* devCard = new Card(Card::Flat, content);
+        auto* devLayout = new QVBoxLayout(devCard);
+        devLayout->setContentsMargins(20, 18, 20, 18);
+        devLayout->setSpacing(10);
+        devLayout->addWidget(sectionTitle(tr("Сборка"), devCard));
+        auto* devHint = textLabel(tr("Редактор сборки — отдельная программа модуля разработчика: что "
+                                     "попадает в пак, клиентские моды, публикация, снимки и бекапы, "
+                                     "консоль packwiz и настройки заливки на сервер. У игроков его нет."),
                                   12, QFont::Normal, theme::Dim, devCard);
-    consoleHint->setWordWrap(true);
-    devLayout->addWidget(consoleHint);
-    auto* devConsole = button(tr("Открыть консоль"), devCard, Button::Secondary, theme::Icon::Folder, true);
-    devConsole->setFixedHeight(34);
-    connect(devConsole, &QPushButton::clicked, this, &Panel::openDevConsole);
-    devLayout->addWidget(devConsole, 0, Qt::AlignLeft);
-    // The console comes with the developer module: a player without it sees no
-    // button at all instead of one that only reports "module not installed".
-    if (devToolsDir().isEmpty()) {
-        consoleHint->hide();
-        devConsole->hide();
-        devDivider->hide();
+        devHint->setWordWrap(true);
+        devLayout->addWidget(devHint);
+        m_devPush = button(tr("Открыть редактор сборки"), devCard, Button::Primary, theme::Icon::Sliders, true);
+        m_devPush->setFixedHeight(36);
+        // The key is read from the shared table, so the tooltip cannot promise
+        // a combination the panel does not bind.
+        m_devPush->setToolTip(tr("Запустить редактор модуля разработчика (%1)")
+                                  .arg(berry::shortcuts::devTools().toString(QKeySequence::NativeText)));
+        connect(m_devPush, &QPushButton::clicked, this, &Panel::launchDevTools);
+        devLayout->addWidget(m_devPush, 0, Qt::AlignLeft);
+        // Where the module was found, so a developer never has to guess which
+        // folder (install, junction or checkout) the launcher is using.
+        m_devStatus = textLabel(tr("Модуль разработчика: %1").arg(QDir::toNativeSeparators(moduleDir)), 12,
+                                QFont::Normal, theme::Dim, devCard);
+        m_devStatus->setWordWrap(true);
+        devLayout->addWidget(m_devStatus);
+        right->addWidget(devCard);
     }
-    m_devStatus = textLabel(QString(), 12, QFont::Normal, theme::Dim, devCard);
-    m_devStatus->setWordWrap(true);
-    devLayout->addWidget(m_devStatus);
-    right->addWidget(devCard);
 
     right->addStretch(1);
     columns->addLayout(right, 1);

@@ -10,13 +10,16 @@
 #include "BerryPublishPage.h"
 
 #include "BerryDevTools.h"
+#include "BerryShortcuts.h"
 #include "BerryTheme.h"
 #include "DevConsole.h"
 
-#include "Application.h"
-#include "minecraft/MinecraftInstance.h"
+#include "berry/devtools/DevToolsHost.h"
 
+#include <QAction>
+#include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QColor>
 #include <QComboBox>
 #include <QCoreApplication>
@@ -28,6 +31,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFont>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QJsonArray>
@@ -36,15 +40,19 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMap>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPoint>
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QScrollBar>
+#include <QShortcut>
 #include <QSet>
 #include <QSplitter>
+#include <QStandardPaths>
 #include <QTabWidget>
 #include <QTextCursor>
 #include <QTreeWidget>
@@ -53,7 +61,6 @@
 
 #include <algorithm>
 
-#include "berry/BerryAuth.h"
 
 namespace berry {
 
@@ -141,6 +148,23 @@ QJsonObject readJsonObject(const QString& path)
     return QJsonDocument::fromJson(file.readAll()).object();
 }
 
+/// Output of a git command in the pack, or nothing when git or the repository
+/// is missing. The releases tab reads the commit players update from and how
+/// much the pack has moved since; a machine without git still shows the rest.
+QString gitOutput(const QString& dir, const QStringList& args)
+{
+    if (dir.isEmpty() || !QFileInfo(dir).isDir())
+        return QString();
+    QProcess process;
+    process.setWorkingDirectory(dir);
+    process.start(QStringLiteral("git"), args);
+    if (!process.waitForStarted(2000) || !process.waitForFinished(4000))
+        return QString();
+    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
+        return QString();
+    return QString::fromUtf8(process.readAllStandardOutput()).trimmed();
+}
+
 /// Stable key for one instance inside .publish-state.json.
 QString instanceKey(const QString& gameRoot)
 {
@@ -195,18 +219,18 @@ QString BerryPublishPage::devToolsDir()
 {
     // Publishing tools are a separate module, installed next to the launcher
     // instead of shipped with it: players never have this folder.
-    return berry::findDevToolsDir(APPLICATION->dataRoot(), QCoreApplication::applicationDirPath(),
+    return berry::findDevToolsDir(devtools::dataRoot(), QCoreApplication::applicationDirPath(),
                                   berry::devToolsOverrideDir());
 }
 
-BerryPublishPage::BerryPublishPage(MinecraftInstance* instance, QWidget* parent)
+BerryPublishPage::BerryPublishPage(devtools::Instance* instance, QWidget* parent)
     : QWidget(parent), m_instance(instance), m_gameRoot(instance ? instance->gameRoot() : QString())
 {
     m_devToolsDir = devToolsDir();
-    m_packRoot = envValue(m_devToolsDir, QStringLiteral("PACKWIZ_DIR"));
+    m_packRoot = devtools::expandPathVars(envValue(m_devToolsDir, QStringLiteral("PACKWIZ_DIR")));
     if (m_packRoot.isEmpty() && !m_gameRoot.isEmpty())
         m_packRoot = QDir(m_gameRoot).filePath(QStringLiteral("packwiz"));
-    m_publishRoot = envValue(m_devToolsDir, QStringLiteral("PUBLISH_DIR"));
+    m_publishRoot = devtools::expandPathVars(envValue(m_devToolsDir, QStringLiteral("PUBLISH_DIR")));
 
     loadState();
 
@@ -426,6 +450,25 @@ void BerryPublishPage::showPreviewTab()
     buildPreview();
 }
 
+void BerryPublishPage::showTab(int index)
+{
+    record(QStringLiteral("tab%1").arg(index + 1));
+    if (!m_tabs || m_tabs->count() == 0)
+        return;
+    m_tabs->setCurrentIndex(qBound(0, index, m_tabs->count() - 1));
+    if (m_tabs->currentIndex() == 2)
+        buildPreview();
+    else if (m_tabs->currentIndex() == 3)
+        refreshReleases();
+}
+
+void BerryPublishPage::captureBackups(const QString& path)
+{
+    m_shotFile = path;
+    openBackups();
+    m_shotFile.clear();
+}
+
 void BerryPublishPage::buildUi()
 {
     auto* root = new QVBoxLayout(this);
@@ -460,14 +503,8 @@ void BerryPublishPage::buildUi()
 
     auto* refresh = new QPushButton(tr("Обновить список"), this);
     refresh->setFixedHeight(30);
-    refresh->setToolTip(tr("Перечитать файлы инстанса и пака, не закрывая редактор"));
-    connect(refresh, &QPushButton::clicked, this, [this] {
-        loadState();
-        scan();
-        populate();
-        buildPreview();
-        setStatus(tr("Список обновлён: %1 файлов.").arg(m_items.size()), theme::Muted);
-    });
+    refresh->setToolTip(tr("Перечитать файлы инстанса и пака, не закрывая редактор (F5)"));
+    connect(refresh, &QPushButton::clicked, this, &BerryPublishPage::refreshAll);
     contextRow->addWidget(refresh);
 
     auto* packFolder = new QPushButton(tr("Пак"), this);
@@ -475,7 +512,7 @@ void BerryPublishPage::buildUi()
     packFolder->setToolTip(tr("Открыть папку packwiz"));
     connect(packFolder, &QPushButton::clicked, this, [this] {
         if (!m_packRoot.isEmpty())
-            QDesktopServices::openUrl(QUrl::fromLocalFile(m_packRoot));
+            openPath(m_packRoot);
     });
     contextRow->addWidget(packFolder);
 
@@ -484,7 +521,7 @@ void BerryPublishPage::buildUi()
     instanceFolder->setToolTip(tr("Открыть папку minecraft инстанса"));
     connect(instanceFolder, &QPushButton::clicked, this, [this] {
         if (!m_gameRoot.isEmpty())
-            QDesktopServices::openUrl(QUrl::fromLocalFile(m_gameRoot));
+            openPath(m_gameRoot);
     });
     contextRow->addWidget(instanceFolder);
     root->addLayout(contextRow);
@@ -494,6 +531,8 @@ void BerryPublishPage::buildUi()
     m_tabs->addTab(buildFilesPage(), tr("Файлы"));
     m_tabs->addTab(buildClientsPage(), tr("Клиентские"));
     m_tabs->addTab(buildPreviewPage(), tr("Предпросмотр"));
+    m_tabs->addTab(buildReleasesPage(), tr("Публикации"));
+    m_tabs->addTab(buildServerPage(), tr("Сервер (SFTP)"));
     m_tabs->setCurrentIndex(qBound(0, m_savedTab, m_tabs->count() - 1));
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
         if (m_populating)
@@ -520,26 +559,24 @@ void BerryPublishPage::buildUi()
     footer->setSpacing(8);
     m_backups = new QPushButton(tr("Бекапы"), this);
     m_backups->setFixedHeight(34);
-    m_backups->setToolTip(tr("Снимки инстанса: создаются перед публикацией, можно сделать и вручную"));
+    m_backups->setToolTip(tr("Снимки инстанса: создаются перед публикацией, можно сделать и вручную (Ctrl+B)"));
     connect(m_backups, &QPushButton::clicked, this, &BerryPublishPage::openBackups);
     footer->addWidget(m_backups);
     updateBackupsButton();
 
     auto* console = new QPushButton(tr("Консоль"), this);
     console->setFixedHeight(34);
-    console->setToolTip(tr("Команды packwiz в папке сборки: скачать мод, обновить пак."));
-    connect(console, &QPushButton::clicked, this, [this] {
-        // The page exists only with the developer module; keep the check here
-        // as well so the console cannot be opened without it.
-        if (m_devToolsDir.isEmpty()) {
-            setStatus(tr("Модуль разработчика не установлен."), theme::Warn);
-            return;
-        }
-        DevConsole window(m_devToolsDir, m_packRoot, this);
-        window.exec();
-    });
+    console->setToolTip(tr("Команды packwiz в папке сборки: скачать мод, обновить пак (Ctrl+`)"));
+    connect(console, &QPushButton::clicked, this, &BerryPublishPage::showConsole);
     footer->addWidget(console);
     footer->addStretch(1);
+
+    m_stop = new QPushButton(tr("Остановить"), this);
+    m_stop->setFixedHeight(34);
+    m_stop->setToolTip(tr("Прервать публикацию или заливку, не закрывая редактор (Ctrl+K)"));
+    m_stop->hide();
+    connect(m_stop, &QPushButton::clicked, this, &BerryPublishPage::stopRunning);
+    footer->addWidget(m_stop);
 
     m_publish = new QPushButton(tr("Опубликовать"), this);
     m_publish->setObjectName(QStringLiteral("primary"));
@@ -610,6 +647,8 @@ void BerryPublishPage::buildUi()
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
         if (index == 2)
             buildPreview();
+        else if (index == 3)
+            refreshReleases();
     });
     connect(m_publish, &QPushButton::clicked, this, &BerryPublishPage::publish);
 }
@@ -641,7 +680,8 @@ QWidget* BerryPublishPage::buildFilesPage()
     searchRow->addWidget(m_category);
 
     m_search = new QLineEdit(page);
-    m_search->setPlaceholderText(tr("Поиск по файлам…"));
+    m_search->setPlaceholderText(tr("Поиск по файлам… (Ctrl+F)"));
+    m_search->setToolTip(tr("Ищет по имени, пути и источнику. Esc очищает поле"));
     m_search->setClearButtonEnabled(true);
     searchRow->addWidget(m_search, 1);
     layout->addLayout(searchRow);
@@ -711,6 +751,57 @@ QWidget* BerryPublishPage::buildFilesPage()
     m_tree->header()->resizeSection(2, 140);
     m_tree->header()->resizeSection(3, 110);
     m_tree->setMinimumHeight(180);
+    m_tree->setToolTip(tr("Space отмечает текущий файл. Правый клик — открыть папку или скопировать путь"));
+    m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
+    // Space is the keyboard version of clicking the tick. Parented to the tree
+    // so typing a space in the search field stays a space.
+    auto* space = new QShortcut(shortcuts::key(QStringLiteral("space")), m_tree);
+    space->setContext(Qt::WidgetShortcut);
+    connect(space, &QShortcut::activated, this, &BerryPublishPage::toggleCurrentRow);
+    connect(m_tree, &QWidget::customContextMenuRequested, this, [this](const QPoint& point) {
+        QTreeWidgetItem* row = m_tree->itemAt(point);
+        const int index = row ? row->data(0, Qt::UserRole).toInt() : -1;
+        const bool known = index >= 0 && index < m_items.size();
+
+        QMenu menu(m_tree);
+        QAction* toggle = nullptr;
+        if (known && !m_items[index].locked)
+            toggle = menu.addAction(m_items[index].selected ? tr("Снять отметку") : tr("Отметить к публикации"));
+        if (known) {
+            if (toggle)
+                menu.addSeparator();
+            menu.addAction(tr("Открыть папку файла"));
+            menu.addAction(tr("Скопировать путь"));
+        }
+        if (menu.isEmpty())
+            return;
+        QAction* chosen = menu.exec(m_tree->viewport()->mapToGlobal(point));
+        if (!chosen)
+            return;
+        if (chosen == toggle && row) {
+            m_tree->setCurrentItem(row);
+            toggleCurrentRow();
+            return;
+        }
+        if (!known)
+            return;
+        const Item& item = m_items[index];
+        if (chosen->text() == tr("Скопировать путь")) {
+            QApplication::clipboard()->setText(item.relPath);
+            setStatus(tr("Путь скопирован: %1").arg(item.relPath), theme::Muted);
+            return;
+        }
+        // The pack holds what players get; the instance holds the author's own
+        // copy. Open whichever of the two actually has the file.
+        const QString inPack = QDir(m_packRoot).filePath(item.relPath);
+        const QString inInstance = QDir(m_gameRoot).filePath(item.relPath);
+        const QString filePath = QFileInfo::exists(inPack) ? inPack : inInstance;
+        if (!QFileInfo::exists(filePath)) {
+            setStatus(tr("Файла нет на диске: %1").arg(QDir::toNativeSeparators(filePath)), theme::Warn);
+            return;
+        }
+        openPath(QFileInfo(filePath).absolutePath());
+    });
 
     // The file list and the notes under it share one handle: the author drags
     // it up when he needs more rows and down when a long hint matters.
@@ -1084,6 +1175,421 @@ QWidget* BerryPublishPage::buildPreviewPage()
     layout->addWidget(m_previewHint);
 
     return page;
+}
+
+QWidget* BerryPublishPage::buildServerPage()
+{
+    auto* page = new QWidget(this);
+    auto* layout = new QVBoxLayout(page);
+    layout->setContentsMargins(10, 10, 10, 10);
+    layout->setSpacing(10);
+
+    auto* intro = new QLabel(tr("Заливка идёт внутри публикации: push.py обновляет jar мода в mods/ на сервере "
+                                "и убирает те, которых в паке больше нет. Здесь видно, с чем именно пойдёт заливка; "
+                                "кнопка проверки не отправляет ничего."),
+                             page);
+    intro->setWordWrap(true);
+    layout->addWidget(intro);
+
+    const QString skip = envValue(m_devToolsDir, QStringLiteral("SFTP_SKIP")).trimmed();
+    const QString host = envValue(m_devToolsDir, QStringLiteral("SFTP_HOST")).trimmed();
+    const QString port = envValue(m_devToolsDir, QStringLiteral("SFTP_PORT")).trimmed();
+    const QString user = envValue(m_devToolsDir, QStringLiteral("SFTP_USER")).trimmed();
+    const QString password = envValue(m_devToolsDir, QStringLiteral("SFTP_PASSWORD"));
+
+    const QList<QPair<QString, QString>> rows{
+        { tr("Хост"), host.isEmpty() ? tr("не задан") : host },
+        { tr("Порт"), port.isEmpty() ? QStringLiteral("22") : port },
+        { tr("Пользователь"), user.isEmpty() ? tr("не задан") : user },
+        { tr("Пароль"), password.isEmpty() ? tr("не задан") : tr("задан") },
+        { tr("Заливка"), skip == QLatin1String("1") ? tr("выключена (SFTP_SKIP=1)") : tr("включена") },
+    };
+
+    auto* grid = new QGridLayout();
+    grid->setHorizontalSpacing(20);
+    grid->setVerticalSpacing(8);
+    int row = 0;
+    for (const auto& [label, value] : rows) {
+        auto* name = new QLabel(label, page);
+        name->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Dim.name()));
+        auto* text = new QLabel(value, page);
+        text->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        grid->addWidget(name, row, 0);
+        grid->addWidget(text, row, 1);
+        ++row;
+    }
+    grid->setColumnStretch(2, 1);
+    layout->addLayout(grid);
+
+    auto* buttons = new QHBoxLayout();
+    buttons->setSpacing(8);
+    auto* check = new QPushButton(tr("Проверить настройки"), page);
+    check->setToolTip(tr("Читает .env модуля и ищет Python. На сервер ничего не отправляет."));
+    auto* openEnv = new QPushButton(tr("Открыть .env"), page);
+    buttons->addWidget(check);
+    buttons->addWidget(openEnv);
+    buttons->addStretch(1);
+    layout->addLayout(buttons);
+
+    m_serverStatus = new QLabel(page);
+    m_serverStatus->setWordWrap(true);
+    m_serverStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    layout->addWidget(m_serverStatus);
+    layout->addStretch(1);
+
+    connect(openEnv, &QPushButton::clicked, this, [this] {
+        const QString path = QDir(m_devToolsDir).filePath(QStringLiteral(".env"));
+        if (QFileInfo::exists(path)) {
+            openPath(path);
+            return;
+        }
+        if (m_serverStatus)
+            m_serverStatus->setText(tr("Нет файла .env: %1").arg(QDir::toNativeSeparators(path)));
+    });
+
+    connect(check, &QPushButton::clicked, this, [this] {
+        QStringList problems;
+        if (m_devToolsDir.isEmpty())
+            problems << tr("папка модуля не найдена (нет push.ps1)");
+        if (m_devToolsDir.isEmpty() || !QFileInfo::exists(QDir(m_devToolsDir).filePath(QStringLiteral(".env"))))
+            problems << tr("нет файла .env");
+
+        const bool upload = envValue(m_devToolsDir, QStringLiteral("SFTP_SKIP")).trimmed() != QLatin1String("1");
+        if (upload) {
+            const QStringList required{ QStringLiteral("SFTP_HOST"), QStringLiteral("SFTP_USER"),
+                                        QStringLiteral("SFTP_PASSWORD") };
+            for (const QString& key : required) {
+                if (envValue(m_devToolsDir, key).trimmed().isEmpty())
+                    problems << tr("не задан %1").arg(key);
+            }
+        }
+
+        const QString configured = envValue(m_devToolsDir, QStringLiteral("BERRY_PYTHON")).trimmed();
+        const QString python =
+            configured.isEmpty() ? QStandardPaths::findExecutable(QStringLiteral("python")) : configured;
+        if (python.isEmpty())
+            problems << tr("Python не найден (BERRY_PYTHON или PATH)");
+
+        if (!m_serverStatus)
+            return;
+        if (problems.isEmpty())
+            m_serverStatus->setText(tr("Настройки на месте: адрес, пользователь, пароль и Python найдены. "
+                                       "Заливка пойдёт внутри публикации."));
+        else
+            m_serverStatus->setText(tr("Проверь: %1.").arg(problems.join(QStringLiteral("; "))));
+    });
+
+    return page;
+}
+
+QWidget* BerryPublishPage::buildReleasesPage()
+{
+    auto* page = new QWidget(this);
+    auto* layout = new QVBoxLayout(page);
+    layout->setContentsMargins(10, 10, 10, 10);
+    layout->setSpacing(8);
+
+    auto* intro = new QLabel(tr("Публикация идёт в две стороны, и у каждой свой список. Сервер получает jar-ы пака "
+                                "по SFTP, клиенты — пак и архивы новой установки. Снимок каждой стороны пишется "
+                                "отдельно, поэтому сервер можно обновить не трогая пак, а пак — не трогая сервер."),
+                             page);
+    intro->setWordWrap(true);
+    intro->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
+    layout->addWidget(intro);
+
+    // What is live right now: the pack's version and commit, when each side was
+    // last published, and whether the pack has moved on since.
+    m_releaseCurrent = new QLabel(page);
+    m_releaseCurrent->setTextFormat(Qt::RichText);
+    m_releaseCurrent->setWordWrap(true);
+    m_releaseCurrent->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    layout->addWidget(m_releaseCurrent);
+
+    auto* lists = new QHBoxLayout();
+    lists->setSpacing(12);
+    auto makeColumn = [&](const QString& title, const QString& hint, QTreeWidget** out) {
+        auto* column = new QVBoxLayout();
+        column->setSpacing(4);
+        auto* head = new QLabel(title, page);
+        QFont font = head->font();
+        font.setBold(true);
+        head->setFont(font);
+        column->addWidget(head);
+        auto* note = new QLabel(hint, page);
+        note->setWordWrap(true);
+        note->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Dim.name()));
+        column->addWidget(note);
+
+        auto* tree = new QTreeWidget(page);
+        tree->setColumnCount(4);
+        tree->setHeaderLabels({ tr("Когда"), tr("Сборка"), tr("Коммит"), tr("Что ушло") });
+        tree->setRootIsDecorated(false);
+        tree->setUniformRowHeights(true);
+        tree->setAlternatingRowColors(true);
+        tree->setSelectionMode(QAbstractItemView::SingleSelection);
+        tree->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        tree->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+        tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+        tree->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+        tree->header()->setStretchLastSection(true);
+        column->addWidget(tree, 1);
+        *out = tree;
+        lists->addLayout(column, 1);
+    };
+
+    makeColumn(tr("Сервер"), tr("Jar-ы пака в mods/ сервера по SFTP."), &m_releaseServer);
+    makeColumn(tr("Клиент"), tr("Пак и архивы новой установки: обновление игроков."), &m_releaseClient);
+    layout->addLayout(lists, 1);
+
+    auto* buttons = new QHBoxLayout();
+    buttons->setSpacing(8);
+    auto* refresh = new QPushButton(tr("Обновить список"), page);
+    refresh->setToolTip(tr("Перечитать историю публикаций и состояние пака (F5)"));
+    m_releaseHistory = new QPushButton(tr("История"), page);
+    m_releaseHistory->setToolTip(tr("Открыть publish-history.json: все снимки обеих сторон"));
+    connect(m_releaseHistory, &QPushButton::clicked, this, [this] {
+        const QString path = QDir(m_devToolsDir).filePath(QStringLiteral("publish-history.json"));
+        if (QFileInfo::exists(path)) {
+            openPath(path);
+            return;
+        }
+        if (!m_devToolsDir.isEmpty()) {
+            setStatus(tr("Снимков ещё нет: файл появится после первой публикации."), theme::Muted);
+            openPath(m_devToolsDir);
+        }
+    });
+    m_pushServer = new QPushButton(tr("Опубликовать сервер"), page);
+    m_pushServer->setToolTip(tr("Загрузить jar-ы пака на сервер по SFTP. Пак и клиенты не меняются."));
+    m_pushClient = new QPushButton(tr("Опубликовать клиент"), page);
+    m_pushClient->setObjectName(QStringLiteral("primary"));
+    m_pushClient->setToolTip(tr("Пересобрать пак и архивы, отправить коммит. Сервер не трогается."));
+    buttons->addWidget(refresh);
+    buttons->addWidget(m_releaseHistory);
+    buttons->addStretch(1);
+    buttons->addWidget(m_pushServer);
+    buttons->addWidget(m_pushClient);
+    layout->addLayout(buttons);
+
+    // A row is a snapshot of one side: double-click copies what it says, which
+    // is what goes into the release note.
+    const auto copyRow = [this](QTreeWidgetItem* row) {
+        if (!row)
+            return;
+        const QString text = tr("%1 · сборка %2 · коммит %3").arg(row->text(0), row->text(1), row->text(2));
+        QApplication::clipboard()->setText(text);
+        setStatus(tr("Скопировано: %1").arg(text), theme::Muted);
+    };
+    connect(m_releaseServer, &QTreeWidget::itemDoubleClicked, this,
+            [copyRow](QTreeWidgetItem* row, int) { copyRow(row); });
+    connect(m_releaseClient, &QTreeWidget::itemDoubleClicked, this,
+            [copyRow](QTreeWidgetItem* row, int) { copyRow(row); });
+
+    m_releaseStatus = new QLabel(page);
+    m_releaseStatus->setWordWrap(true);
+    m_releaseStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_releaseStatus->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Dim.name()));
+    layout->addWidget(m_releaseStatus);
+
+    connect(refresh, &QPushButton::clicked, this, &BerryPublishPage::refreshReleases);
+    connect(m_pushServer, &QPushButton::clicked, this, [this] { pushSide(QStringLiteral("server")); });
+    connect(m_pushClient, &QPushButton::clicked, this, [this] { pushSide(QStringLiteral("client")); });
+
+    refreshReleases();
+    return page;
+}
+
+void BerryPublishPage::refreshReleases()
+{
+    if (!m_releaseCurrent || !m_releaseServer || !m_releaseClient)
+        return;
+
+    const QDir dir(m_devToolsDir);
+    const QString historyPath = dir.filePath(QStringLiteral("publish-history.json"));
+    QJsonArray entries = readJsonObject(historyPath).value(QStringLiteral("entries")).toArray();
+
+    // Builds published before the history file existed still belong in the
+    // list: a backup marked published names the pack version and commit the
+    // players run. Those were client publishes by definition.
+    const bool hasClient = std::any_of(entries.cbegin(), entries.cend(), [](const QJsonValue& value) {
+        return value.toObject().value(QStringLiteral("side")).toString() == QLatin1String("client");
+    });
+    if (!hasClient && !m_devToolsDir.isEmpty()) {
+        for (const BackupEntry& backup : readBackups(QDir(backupsDir()))) {
+            if (!backup.meta.value(QStringLiteral("published")).toBool())
+                continue;
+            QJsonObject item;
+            item.insert(QStringLiteral("time"), backup.meta.value(QStringLiteral("publishedAt"))
+                                                  .toString(backup.meta.value(QStringLiteral("time")).toString()));
+            item.insert(QStringLiteral("side"), QStringLiteral("client"));
+            item.insert(QStringLiteral("version"), backup.meta.value(QStringLiteral("packVersion")).toString());
+            item.insert(QStringLiteral("commit"), backup.meta.value(QStringLiteral("packCommit")).toString());
+            entries.append(item);
+        }
+    }
+
+    auto fill = [&](QTreeWidget* tree, const QString& side) {
+        tree->clear();
+        for (const QJsonValue& value : entries) {
+            const QJsonObject item = value.toObject();
+            if (item.value(QStringLiteral("side")).toString() != side)
+                continue;
+
+            QString summary;
+            if (side == QLatin1String("server")) {
+                const int jars = item.value(QStringLiteral("jars")).toInt();
+                const int removed = item.value(QStringLiteral("removed")).toInt();
+                summary = jars == 0 && removed == 0
+                              ? tr("без изменений")
+                              : tr("jar: %1 · удалено: %2").arg(jars).arg(removed);
+            } else {
+                const int files = item.value(QStringLiteral("files")).toInt();
+                qint64 bytes = 0;
+                const QJsonObject archives = item.value(QStringLiteral("archives")).toObject();
+                for (auto it = archives.begin(); it != archives.end(); ++it)
+                    bytes += static_cast<qint64>(it.value().toDouble());
+                QStringList parts;
+                parts << (files > 0 ? tr("%1 файлов").arg(files) : tr("весь пак"));
+                if (bytes > 0)
+                    parts << humanSize(bytes);
+                summary = parts.join(QStringLiteral(" · "));
+            }
+
+            auto* row = new QTreeWidgetItem(tree);
+            const QString version = item.value(QStringLiteral("version")).toString();
+            const QString commit = item.value(QStringLiteral("commit")).toString();
+            row->setText(0, item.value(QStringLiteral("time")).toString());
+            row->setText(1, version.isEmpty() ? QStringLiteral("—") : version);
+            row->setText(2, commit.isEmpty() ? QStringLiteral("—") : commit);
+            row->setText(3, summary);
+            const QString instance = item.value(QStringLiteral("instance")).toString();
+            for (int column = 0; column < 4; ++column) {
+                row->setToolTip(column, instance.isEmpty() ? tr("Инстанс не записан") : instance);
+            }
+            if (tree->topLevelItemCount() == 1) {
+                QFont font = row->font(0);
+                font.setBold(true);
+                row->setFont(0, font);
+            }
+        }
+        tree->setEnabled(tree->topLevelItemCount() > 0);
+    };
+
+    fill(m_releaseServer, QStringLiteral("server"));
+    fill(m_releaseClient, QStringLiteral("client"));
+
+    const QString packToml = QDir(m_packRoot).filePath(QStringLiteral("pack.toml"));
+    QString version;
+    QFile packFile(packToml);
+    if (packFile.open(QIODevice::ReadOnly))
+        version = field(QString::fromUtf8(packFile.readAll()), QStringLiteral("version"));
+    const QString commit = gitOutput(m_packRoot, { QStringLiteral("rev-parse"), QStringLiteral("--short"),
+                                                   QStringLiteral("HEAD") });
+    const QString dirty = gitOutput(m_packRoot, { QStringLiteral("status"), QStringLiteral("--porcelain") });
+    const int changed = dirty.split(QLatin1Char('\n'), Qt::SkipEmptyParts).size();
+    const QString ahead = gitOutput(m_packRoot, { QStringLiteral("rev-list"), QStringLiteral("--count"),
+                                                  QStringLiteral("origin/main..HEAD") });
+
+    auto lastFor = [&](const QString& side) {
+        for (const QJsonValue& value : entries) {
+            const QJsonObject item = value.toObject();
+            if (item.value(QStringLiteral("side")).toString() == side)
+                return item;
+        }
+        return QJsonObject();
+    };
+    const QJsonObject lastClient = lastFor(QStringLiteral("client"));
+    const QJsonObject lastServer = lastFor(QStringLiteral("server"));
+
+    QStringList lines;
+    lines << tr("<b>Текущая сборка: %1</b> · коммит %2")
+                 .arg(version.isEmpty() ? tr("версия не указана") : version.toHtmlEscaped(),
+                      commit.isEmpty() ? QStringLiteral("—") : commit.toHtmlEscaped());
+    if (!ahead.isEmpty()) {
+        lines << (ahead == QLatin1String("0")
+                      ? tr("Пак отправлен в origin: игроки получают этот коммит при обновлении.")
+                      : tr("Пак впереди origin на %1 коммитов: клиент ещё не получил их.").arg(ahead));
+    }
+    lines << tr("Последняя публикация клиента: %1")
+                 .arg(lastClient.isEmpty() ? tr("ещё не было")
+                                           : lastClient.value(QStringLiteral("time")).toString().toHtmlEscaped());
+    lines << tr("Последняя заливка на сервер: %1")
+                 .arg(lastServer.isEmpty() ? tr("ещё не было")
+                                           : lastServer.value(QStringLiteral("time")).toString().toHtmlEscaped());
+
+    QStringList archives;
+    for (const QString& name : { QStringLiteral("instance.zip"), QStringLiteral("configs.zip") }) {
+        const QFileInfo info(QDir(m_packRoot).filePath(QStringLiteral("launcher/") + name));
+        if (info.isFile())
+            archives << tr("%1 — %2").arg(name, humanSize(info.size()));
+    }
+    if (!archives.isEmpty())
+        lines << tr("Архивы новой установки: %1").arg(archives.join(QStringLiteral(", ")));
+    if (changed > 0) {
+        lines << QStringLiteral("<span style=\"color:%1\">%2</span>")
+                     .arg(theme::Warn.name(),
+                          tr("В паке %1 изменений с прошлой публикации клиента — их заберёт следующая.")
+                              .arg(changed));
+    }
+    m_releaseCurrent->setText(lines.join(QStringLiteral("<br>")));
+
+    const bool ready = !m_devToolsDir.isEmpty() && !m_packRoot.isEmpty() && QFileInfo::exists(packToml);
+    if (m_pushServer)
+        m_pushServer->setEnabled(ready && !m_publishing);
+    if (m_pushClient)
+        m_pushClient->setEnabled(ready && !m_publishing);
+    if (m_releaseStatus) {
+        const int serverCount = m_releaseServer->topLevelItemCount();
+        const int clientCount = m_releaseClient->topLevelItemCount();
+        if (!ready)
+            m_releaseStatus->setText(tr("Модуль или пак не найдены: публиковать некуда."));
+        else if (serverCount == 0 && clientCount == 0)
+            m_releaseStatus->setText(tr("Снимков ещё нет: каждая публикация добавит запись своей стороне. "
+                                        "История: %1")
+                                         .arg(QDir::toNativeSeparators(historyPath)));
+        else
+            m_releaseStatus->setText(tr("История публикаций: %1 · серверных снимков: %2, клиентских: %3")
+                                         .arg(QDir::toNativeSeparators(historyPath))
+                                         .arg(serverCount)
+                                         .arg(clientCount));
+    }
+}
+
+void BerryPublishPage::pushSide(const QString& side)
+{
+    if (m_devToolsDir.isEmpty()) {
+        setStatus(tr("Модуль разработчика не установлен."), theme::Warn);
+        return;
+    }
+    if (m_publishing)
+        return;
+    if (m_packRoot.isEmpty() || !QFileInfo::exists(QDir(m_packRoot).filePath(QStringLiteral("pack.toml")))) {
+        setStatus(tr("Пак не найден: проверь PACKWIZ_DIR в .env модуля разработчика."), theme::Err);
+        return;
+    }
+
+    if (side == QLatin1String("client")) {
+        // The client side rewrites pack files out of the instance, so the same
+        // rule as a full publish applies: not while the game holds them open.
+        if (m_instance && m_instance->isRunning()) {
+            setStatus(tr("Закрой Minecraft: файлы сборки нельзя менять на ходу."), theme::Warn);
+            return;
+        }
+        if (!writeSelection()) {
+            setStatus(tr("Не удалось сохранить выбор. Проверь папку модуля разработчика."), theme::Err);
+            return;
+        }
+        runScript({ QStringLiteral("-Selection"), QDir::toNativeSeparators(m_selectionPath),
+                    QStringLiteral("-Side"), QStringLiteral("client") },
+                  tr("Публикую клиентскую часть…"),
+                  tr("Клиент обновлён: игроки получат пак при следующем запуске."),
+                  tr("Публикация клиента остановилась с кодом %1 — смотри лог ниже."), true);
+        return;
+    }
+
+    runScript({ QStringLiteral("-Side"), QStringLiteral("server") },
+              tr("Заливаю jar-ы пака на сервер…"),
+              tr("Сервер обновлён: новый jar заработает после рестарта в панели Pterodactyl."),
+              tr("Заливка на сервер остановилась с кодом %1 — смотри лог ниже."), false);
 }
 
 void BerryPublishPage::scan()
@@ -1657,7 +2163,8 @@ void BerryPublishPage::refreshSummary()
     const bool blocked = removedMods > 0 && !m_confirm->isChecked();
     m_publish->setEnabled(selected > 0 && !blocked && !m_publishing && !m_devToolsDir.isEmpty());
     m_publish->setText(tr("Опубликовать (%1)").arg(selected));
-    m_publish->setToolTip(tr("push.ps1 модуля разработчика: обновит пак, архивы новой установки и сервер"));
+    m_publish->setToolTip(tr("push.ps1 модуля разработчика: обновит пак, архивы новой установки и сервер"
+                             " (Ctrl+Enter)"));
 }
 
 bool BerryPublishPage::anyModSelected() const
@@ -1894,6 +2401,10 @@ void BerryPublishPage::buildPreview()
 
 bool BerryPublishPage::writeSelection()
 {
+    // Self-test: the selection file is real local state and publishing is not
+    // actually run, so nothing needs to be written.
+    if (m_selfTestMode)
+        return true;
     QJsonArray files;
     QJsonArray keep;
     QJsonArray add;
@@ -2090,9 +2601,7 @@ void BerryPublishPage::openBackups()
         dialog.accept();
         snapshotNow();
     });
-    connect(openFolder, &QPushButton::clicked, &dialog, [root] {
-        QDesktopServices::openUrl(QUrl::fromLocalFile(root));
-    });
+    connect(openFolder, &QPushButton::clicked, &dialog, [this, root] { openPath(root); });
     connect(remove, &QPushButton::clicked, &dialog, [this, dir, list, &dialog, fill] {
         QTreeWidgetItem* row = list->currentItem();
         if (!row)
@@ -2131,6 +2640,14 @@ void BerryPublishPage::openBackups()
     });
 
     fill();
+    if (!m_shotFile.isEmpty()) {
+        // Review run: draw the dialog once and keep it as evidence instead of
+        // waiting for a click that never comes in a headless capture.
+        dialog.show();
+        QApplication::processEvents();
+        dialog.grab().save(m_shotFile);
+        return;
+    }
     dialog.exec();
 }
 
@@ -2206,6 +2723,196 @@ void BerryPublishPage::publish()
               tr("Публикация остановилась с кодом %1 — смотри лог ниже."), true);
 }
 
+void BerryPublishPage::record(const QString& id)
+{
+    // Only the module's self-test reads this; a normal session keeps nothing.
+    if (m_selfTestMode)
+        m_selfTestLog.append(id);
+}
+
+void BerryPublishPage::setSelfTest(bool on)
+{
+    m_selfTestMode = on;
+    m_selfTestLog.clear();
+}
+
+void BerryPublishPage::focusFileList()
+{
+    if (m_tabs)
+        m_tabs->setCurrentIndex(0);
+    if (m_tree)
+        m_tree->setFocus(Qt::ShortcutFocusReason);
+}
+
+void BerryPublishPage::setSearchText(const QString& text)
+{
+    if (m_search)
+        m_search->setText(text);
+}
+
+QString BerryPublishPage::searchText() const
+{
+    return m_search ? m_search->text() : QString();
+}
+
+void BerryPublishPage::openPath(const QString& path)
+{
+    if (path.isEmpty())
+        return;
+    if (m_selfTestMode) {
+        record(QStringLiteral("open:") + QDir::fromNativeSeparators(path));
+        return;
+    }
+    QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+}
+
+void BerryPublishPage::refreshAll()
+{
+    record(QStringLiteral("refresh"));
+    if (m_publishing)
+        return;
+    loadState();
+    scan();
+    populate();
+    loadClients();
+    buildPreview();
+    refreshReleases();
+    const int snapshots = (m_releaseServer ? m_releaseServer->topLevelItemCount() : 0) +
+                          (m_releaseClient ? m_releaseClient->topLevelItemCount() : 0);
+    setStatus(tr("Обновлено: файлов %1, снимков публикаций %2.").arg(m_items.size()).arg(snapshots), theme::Muted);
+}
+
+void BerryPublishPage::focusSearch()
+{
+    record(QStringLiteral("find"));
+    if (!m_search || !m_tabs)
+        return;
+    m_tabs->setCurrentIndex(0);
+    m_search->setFocus(Qt::ShortcutFocusReason);
+    m_search->selectAll();
+}
+
+void BerryPublishPage::showBackups()
+{
+    record(QStringLiteral("backups"));
+    if (m_selfTestMode)
+        return;
+    openBackups();
+}
+
+void BerryPublishPage::showConsole()
+{
+    record(QStringLiteral("console"));
+    if (m_selfTestMode)
+        return;
+    // The page exists only with the developer module; keep the check here as
+    // well so the console cannot be opened without it.
+    if (m_devToolsDir.isEmpty()) {
+        setStatus(tr("Модуль разработчика не установлен."), theme::Warn);
+        return;
+    }
+    DevConsole window(m_devToolsDir, m_packRoot, this);
+    window.exec();
+}
+
+void BerryPublishPage::publishAll()
+{
+    record(QStringLiteral("publish"));
+    publish();
+}
+
+void BerryPublishPage::publishServer()
+{
+    record(QStringLiteral("publishServer"));
+    pushSide(QStringLiteral("server"));
+}
+
+void BerryPublishPage::publishClient()
+{
+    record(QStringLiteral("publishClient"));
+    pushSide(QStringLiteral("client"));
+}
+
+QStringList BerryPublishPage::tabTitles() const
+{
+    QStringList titles;
+    if (!m_tabs)
+        return titles;
+    for (int index = 0; index < m_tabs->count(); ++index)
+        titles << m_tabs->tabText(index);
+    return titles;
+}
+
+bool BerryPublishPage::escape()
+{
+    if (m_search && !m_search->text().isEmpty()) {
+        m_search->clear();
+        if (m_tree)
+            m_tree->setFocus(Qt::ShortcutFocusReason);
+        return true;
+    }
+    return false;
+}
+
+QString BerryPublishPage::packVersion() const
+{
+    QFile file(QDir(m_packRoot).filePath(QStringLiteral("pack.toml")));
+    if (!file.open(QIODevice::ReadOnly))
+        return QString();
+    return field(QString::fromUtf8(file.readAll()), QStringLiteral("version"));
+}
+
+void BerryPublishPage::toggleCurrentRow()
+{
+    record(QStringLiteral("space"));
+    if (m_selfTestMode)
+        return;
+    if (!m_tree || m_publishing)
+        return;
+    QTreeWidgetItem* row = m_tree->currentItem();
+    if (!row)
+        return;
+    const int index = row->data(0, Qt::UserRole).toInt();
+    if (index < 0) {
+        // A folder heading: one press covers every file inside it.
+        setGroupSelected(row, row->checkState(0) != Qt::Checked);
+        buildPreview();
+        return;
+    }
+    if (index >= m_items.size() || m_items[index].locked)
+        return;
+    // The itemChanged handler already stores the tick and updates the folder
+    // heading; only the diff needs recalculating.
+    const bool next = row->checkState(0) != Qt::Checked;
+    row->setCheckState(0, next ? Qt::Checked : Qt::Unchecked);
+    buildPreview();
+}
+
+void BerryPublishPage::stopRunning()
+{
+    record(QStringLiteral("stop"));
+    if (!m_publishing || !m_process)
+        return;
+    if (m_selfTestMode)
+        return;
+    m_stopped = true;
+    appendLog(tr("\nОстановлено вручную.\n"));
+    setStatus(tr("Останавливаю скрипт…"), theme::Warn);
+#ifdef Q_OS_WIN
+    // push.ps1 starts python as a child: killing only the shell would leave the
+    // upload running, so the whole process tree is ended.
+    const qint64 pid = m_process->processId();
+    if (pid > 0) {
+        QProcess::execute(QStringLiteral("taskkill"), { QStringLiteral("/PID"), QString::number(pid),
+                                                        QStringLiteral("/T"), QStringLiteral("/F") });
+    } else {
+        m_process->kill();
+    }
+#else
+    m_process->kill();
+#endif
+}
+
 QStringList BerryPublishPage::instanceScriptArgs() const
 {
     if (m_gameRoot.isEmpty())
@@ -2223,14 +2930,29 @@ void BerryPublishPage::setBusy(bool busy)
         m_all->setEnabled(!busy);
     if (m_none)
         m_none->setEnabled(!busy);
+    if (m_pushServer)
+        m_pushServer->setEnabled(!busy);
+    if (m_pushClient)
+        m_pushClient->setEnabled(!busy);
 
     if (busy) {
         if (m_publish)
             m_publish->setEnabled(false);
+        if (m_stop) {
+            m_stop->show();
+            m_stop->setEnabled(true);
+        }
+        emit busyChanged(true);
         return;
     }
+    if (m_stop)
+        m_stop->hide();
     refreshSummary();
     updateBackupsButton();
+    // A side push changes what is live, so both lists and the current-build
+    // line are read again as soon as the script ends.
+    refreshReleases();
+    emit busyChanged(false);
 }
 
 void BerryPublishPage::runScript(const QStringList& scriptArgs, const QString& startText,
@@ -2242,15 +2964,26 @@ void BerryPublishPage::runScript(const QStringList& scriptArgs, const QString& s
         return;
     }
 
+    // Self-test: the script would publish and upload for real, so only the
+    // call itself is recorded. Everything up to this point (checks, status
+    // text, busy state) already ran.
+    if (m_selfTestMode) {
+        record(QStringLiteral("script:") + scriptArgs.join(QLatin1Char(' ')));
+        setStatus(tr("self-test: %1").arg(scriptArgs.join(QLatin1Char(' '))), theme::Muted);
+        return;
+    }
+
     setBusy(true);
-    if (m_tabs)
-        m_tabs->setCurrentIndex(0);
+    // The log sits under the tabs, so the author keeps watching the list he
+    // pushed from instead of being thrown back to «Файлы».
     m_log->clear();
     m_log->show();
     appendLog(startText + QLatin1Char('\n'));
     setStatus(startText, theme::Muted);
 
     auto* process = new QProcess(this);
+    m_process = process;
+    m_stopped = false;
     process->setWorkingDirectory(m_devToolsDir);
     process->setProcessChannelMode(QProcess::MergedChannels);
 
@@ -2262,12 +2995,30 @@ void BerryPublishPage::runScript(const QStringList& scriptArgs, const QString& s
         // A FailedToStart never emits finished(), so the page is released here.
         if (error != QProcess::FailedToStart)
             return;
+        m_process = nullptr;
         setBusy(false);
         setStatus(tr("Не удалось запустить скрипт: %1").arg(process->errorString()), theme::Err);
     });
     connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this, process, successText, failureText, rescan](int code, QProcess::ExitStatus) {
+                m_process = nullptr;
                 setBusy(false);
+                if (m_stopped) {
+                    // The author stopped it on purpose, so the exit code is
+                    // not a failure to report; what may have changed is.
+                    m_stopped = false;
+                    setStatus(tr("Остановлено вручную. Пак мог измениться частично — проверь «Предпросмотр»."),
+                              theme::Warn);
+                    refreshReleases();
+                    if (rescan) {
+                        scan();
+                        populate();
+                        buildPreview();
+                        loadClients();
+                    }
+                    process->deleteLater();
+                    return;
+                }
                 if (code != 0) {
                     setStatus(failureText.arg(code), theme::Err);
                     process->deleteLater();
@@ -2275,10 +3026,13 @@ void BerryPublishPage::runScript(const QStringList& scriptArgs, const QString& s
                 }
                 setStatus(successText, theme::Ok);
                 appendLog(tr("\nГотово.\n"));
+                refreshReleases();
                 if (rescan) {
                     scan();
                     populate();
                     buildPreview();
+                    // berry-clients.json may have been rewritten by the push.
+                    loadClients();
                 }
                 process->deleteLater();
             });

@@ -62,7 +62,7 @@
 
 namespace {
 
-/// The editor is the one Prism window a pack author lives in, so it gets the
+/// The instance window is the one Prism window BerryTrip restyles, so it gets the
 /// launcher's own colours instead of Fusion's grey buttons. Pages keep their
 /// own layouts; this only paints the frame, the page list and the controls.
 QString editorStyleSheet()
@@ -158,15 +158,14 @@ InstanceWindow::InstanceWindow(MinecraftInstance* instance, QWidget* parent) : Q
     setWindowTitle(tr("Редактор сборки — %1").arg(m_instance->name()));
     setMinimumSize(1000, 640);
 
-    // Add page container. It opens on Version like Prism's "Edit Instance";
-    // publishing has its own page and its own button in the header.
+    // Add page container. It opens on Version like Prism's "Edit Instance".
+    // Publishing is not part of the launcher: the whole build editor, with
+    // its own publishing, backups and console, is the developer module.
     {
         auto provider = std::make_shared<InstancePageProvider>(m_instance);
         m_container = new PageContainer(provider.get(), "version", this);
         m_container->setParentContainer(this);
     }
-    BasePage* publishPage = m_container->getPage(QStringLiteral("berry_publish"));
-    const bool canPublish = publishPage && publishPage->shouldDisplay();
 
     auto* root = new QWidget(this);
     root->setObjectName(QStringLiteral("berryEditorRoot"));
@@ -227,30 +226,13 @@ InstanceWindow::InstanceWindow(MinecraftInstance* instance, QWidget* parent) : Q
 
         headerRow->addLayout(titles, 1);
 
-        if (canPublish) {
-            auto* open = new QPushButton(tr("Публикация"), header);
-            open->setObjectName(QStringLiteral("primary"));
-            open->setIcon(berry::theme::icon(berry::theme::Icon::Download, berry::theme::OnAccent));
-            open->setMinimumHeight(34);
-            open->setCursor(Qt::PointingHandCursor);
-            open->setToolTip(tr("Выбрать файлы и опубликовать обновление сборки"));
-            connect(open, &QPushButton::clicked, this,
-                    [this] { m_container->selectPage(QStringLiteral("berry_publish")); });
-            headerRow->addWidget(open, 0, Qt::AlignVCenter);
-        }
-
         rootLayout->addWidget(header);
     }
 
-    // One line of guidance: the editor mixes Prism's pages with ours, and the
-    // labels alone do not tell a player where the process starts and ends.
+    // One line of guidance for the window itself.
     {
-        auto* hint = new QLabel(canPublish
-                                    ? tr("Слева — разделы сборки: версия, моды, конфиги, миры. «Публикация» "
-                                         "собирает обновление для игроков: отметь файлы, проверь изменения "
-                                         "и нажми «Опубликовать».")
-                                    : tr("Слева — разделы сборки: версия, моды, конфиги, ресурспаки, миры "
-                                         "и настройки. Изменения сохраняются кнопкой «Закрыть»."),
+        auto* hint = new QLabel(tr("Слева — разделы сборки: версия, моды, конфиги, ресурспаки, миры "
+                                   "и настройки. Изменения сохраняются кнопкой «Закрыть»."),
                                 root);
         hint->setObjectName(QStringLiteral("berryEditorHint"));
         hint->setWordWrap(true);

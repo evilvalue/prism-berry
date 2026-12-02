@@ -172,6 +172,9 @@ void PackSync::start()
     if (m_running)
         return;
 
+    ++m_startCount;
+    m_cancelled = false;
+
     m_root = Config::gameRoot();
     if (m_root.isEmpty()) {
         emit finished(false, QStringLiteral("Не найдена папка игры инстанса"));
@@ -196,6 +199,11 @@ void PackSync::start()
     m_baseCandidates = { Config::packBaseUrlValue(),
                          QStringLiteral("https://raw.githubusercontent.com/evilvalue/berry/main/"),
                          QStringLiteral("https://cdn.jsdelivr.net/gh/evilvalue/berry@main/") };
+    // Test hook (BERRY_PACK_NO_MIRRORS): leaves only the configured base, so an
+    // unreachable BERRY_PACK_BASE really goes down the "site is down" path
+    // instead of being rescued by a mirror.
+    if (qEnvironmentVariableIsSet("BERRY_PACK_NO_MIRRORS"))
+        m_baseCandidates = { Config::packBaseUrlValue() };
 
     loadState();
     fetchIndex();
@@ -206,6 +214,7 @@ void PackSync::abort()
     if (!m_running)
         return;
 
+    m_cancelled = true;
     m_running = false;
     m_queue.clear();
     m_pendingRetries = 0;

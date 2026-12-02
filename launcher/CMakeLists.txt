@@ -1211,10 +1211,6 @@ if(BERRY_SOLO)
         berry/BerryPanelSettings.cpp
         berry/BerryPanelDiagnostics.cpp
         berry/BerryPanelAbout.cpp
-        berry/BerryPublishPage.h
-        berry/BerryPublishPage.cpp
-        berry/DevConsole.h
-        berry/DevConsole.cpp
         berry/BerryPackSync.h
         berry/BerryPackSync.cpp
         berry/BerryUpdater.h
@@ -1295,6 +1291,48 @@ target_link_libraries(Launcher_logic
     # Required for WinRT
     $<$<STREQUAL:${CMAKE_SYSTEM_NAME},Windows>:WindowsApp>
 )
+
+# --- developer module editor (separate executable) ---------------------------
+# The publishing page and the packwiz console are compiled from the same sources
+# the launcher used to ship, but into the module's own binary: players never get
+# the publishing code, and the author does not need the launcher to publish.
+if(BERRY_SOLO)
+    qt_add_executable(berry-devtools-qt WIN32
+        berry/devtools/DevToolsMain.cpp
+        berry/devtools/DevToolsWindow.h
+        berry/devtools/DevToolsWindow.cpp
+        berry/devtools/DevToolsHost.h
+        berry/devtools/DevToolsHost.cpp
+        berry/devtools/DevToolsSelfTest.h
+        berry/devtools/DevToolsSelfTest.cpp
+        berry/BerryShortcuts.h
+        berry/BerryPublishPage.h
+        berry/BerryPublishPage.cpp
+        berry/DevConsole.h
+        berry/DevConsole.cpp
+        berry/BerryTheme.h
+        berry/BerryTheme.cpp
+        berry/BerryDevTools.h
+        berry/BerryDevTools.cpp
+    )
+    target_include_directories(berry-devtools-qt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    # The editor shows the launcher's version, not one of its own: the module is
+    # built from the same sources and ships with the same release.
+    target_compile_definitions(berry-devtools-qt PRIVATE BERRY_SOLO
+        BERRY_DEVTOOLS_VERSION="${Launcher_VERSION_NAME}")
+    # Network carries the local channel that keeps one editor per instance.
+    target_link_libraries(berry-devtools-qt PRIVATE Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network)
+    qt_add_resources(berry-devtools-qt berry/berry.qrc)
+    set_target_properties(berry-devtools-qt PROPERTIES OUTPUT_NAME "berry-devtools-qt")
+
+    # The self-test sends real key presses through Qt Test. The module is only
+    # built into this target, never into the launcher itself.
+    find_package(Qt6 COMPONENTS Test QUIET)
+    if(TARGET Qt${QT_VERSION_MAJOR}::Test)
+        target_compile_definitions(berry-devtools-qt PRIVATE BERRY_HAVE_QTTEST)
+        target_link_libraries(berry-devtools-qt PRIVATE Qt${QT_VERSION_MAJOR}::Test)
+    endif()
+endif()
 
 # MinGW has three main methods of getting WinRT headers:
 # - Finding and using a pre-installed Windows SDK

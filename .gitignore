@@ -99,3 +99,11 @@ berry-devtools/backups/
 # Python cache (devtools module)
 __pycache__/
 *.pyc
+
+# Собранный Qt-редактор модуля и его рантайм (windeployqt)
+devtools/berry-devtools-qt.exe
+berry-devtools/berry-devtools-qt.exe
+devtools/Qt6*.dll
+berry-devtools/Qt6*.dll
+devtools/berry-devtools.log
+berry-devtools/berry-devtools.log

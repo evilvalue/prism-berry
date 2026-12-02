@@ -362,7 +362,7 @@ QString tlsHintFor(const QString& netError)
                      || netError.contains(QLatin1String("TLS"), Qt::CaseInsensitive)
                      || netError.contains(QLatin1String("certificate"), Qt::CaseInsensitive)
                      || netError.contains(QLatin1String("handshake"), Qt::CaseInsensitive)
-                     || netError.contains(QLatin1String("сертификат"), Qt::CaseInsensitive);
+                     || netError.contains(QStringLiteral("сертификат"), Qt::CaseInsensitive);
     if (!tls)
         return {};
     return TelegramAuth::tr(" Проверь дату и время на компьютере: сертификат сервера действует с 28.11.2026 по "

@@ -53,6 +53,13 @@ class PackSync : public QObject {
     bool hasInstalledState() const;
     void abort();
     bool isRunning() const { return m_running; }
+    /// True when the last finished() came from abort(), not from an error.
+    bool cancelled() const { return m_cancelled; }
+    /// Files this pass wrote before it ended: a cancelled pass with writes left
+    /// the folder half updated, one without writes changed nothing.
+    int changesWritten() const { return m_changes; }
+    /// Passes that actually started; a start() while running is ignored.
+    int startCount() const { return m_startCount; }
 
     struct Job {
         enum class Kind { Blob, Metafile };
@@ -192,6 +199,8 @@ class PackSync : public QObject {
     QStringList m_baseCandidates;
     int m_indexAttempt = 0;
     bool m_running = false;
+    bool m_cancelled = false;
+    int m_startCount = 0;
     bool m_indexUnreachable = false;
 };
 

@@ -64,13 +64,11 @@
 #include "berry/BerryInstance.h"
 #include "berry/BerryPackSync.h"
 #include "berry/BerryPing.h"
-#include "berry/BerryPublishPage.h"
 #include "berry/BerryServers.h"
 #include "berry/BerrySkin.h"
 #include "berry/BerrySkin3D.h"
 #include "berry/BerryTweaks.h"
 #include "berry/BerryUpdater.h"
-#include "berry/DevConsole.h"
 #include "minecraft/MinecraftInstance.h"
 #include "minecraft/launch/MinecraftTarget.h"
 
@@ -113,7 +111,8 @@ QWidget* Panel::buildHome()
     auto* nickRow = new QHBoxLayout;
     nickRow->setSpacing(8);
     m_nick = new QLineEdit(hero);
-    m_nick->setPlaceholderText(tr("3–16 символов: латиница, цифры, _"));
+    m_nick->setPlaceholderText(tr("3–16: латиница, цифры, _"));
+    m_nick->setToolTip(tr("Ник: 3–16 символов, латиница, цифры и _"));
     m_nick->setMinimumHeight(42);
     m_nick->setFont(theme::ui(14));
     m_nick->setClearButtonEnabled(true);
@@ -147,11 +146,12 @@ QWidget* Panel::buildHome()
             return;
         }
         QApplication::clipboard()->setText(link);
-        setStatusLabel(m_authStatus, tr("Ссылка скопирована — открой её в Telegram."), theme::Ok);
+        authNote(tr("Ссылка скопирована — открой её в Telegram."), theme::Ok);
     });
     m_logout = button(tr("Выйти"), hero, Button::GhostDanger, theme::Icon::Logout, true);
     connect(m_logout, &QPushButton::clicked, this, [this] {
         m_auth->logout();
+        m_authNote.clear();
         refreshAuth();
     });
     accountRow->addWidget(m_openTelegram);
@@ -186,25 +186,32 @@ QWidget* Panel::buildHome()
     connect(m_join, &QPushButton::clicked, this, &Panel::onJoin);
     left->addWidget(m_join);
 
+    // The status line gets the full card width: sync messages carry a file name
+    // and a step counter, and squeezing them next to the button cut them into
+    // three short lines.
     left->addSpacing(18);
+    m_status = textLabel(tr("Подготовка…"), 12, QFont::Normal, theme::Muted, hero);
+    m_status->setWordWrap(true);
+    left->addWidget(m_status);
+
+    left->addSpacing(10);
     auto* playRow = new QHBoxLayout;
-    playRow->setSpacing(16);
+    playRow->setSpacing(12);
     m_play = button(tr("Играть"), hero, Button::Primary, theme::Icon::Play, true);
     m_play->setMinimumSize(190, 50);
     m_play->setMaximumHeight(50);
     connect(m_play, &QPushButton::clicked, this, &Panel::onPlay);
     playRow->addWidget(m_play, 0, Qt::AlignVCenter);
 
-    auto* playInfo = new QVBoxLayout;
-    playInfo->setSpacing(6);
-    m_status = textLabel(tr("Подготовка…"), 12, QFont::Normal, theme::Muted, hero);
-    playInfo->addWidget(m_status);
     m_retry = button(tr("Повторить"), hero, Button::Ghost, theme::Icon::Refresh, true);
     m_retry->setFixedHeight(30);
+    // The same button becomes "Отменить" during a pass; without a width from
+    // the original label the layout squeezed it into "Повтор…".
+    m_retry->setMinimumWidth(m_retry->sizeHint().width());
     m_retry->hide();
-    connect(m_retry, &QPushButton::clicked, this, &Panel::startSync);
-    playInfo->addWidget(m_retry, 0, Qt::AlignLeft);
-    playRow->addLayout(playInfo, 1);
+    connect(m_retry, &QPushButton::clicked, this, &Panel::onSyncClicked);
+    playRow->addWidget(m_retry, 0, Qt::AlignVCenter);
+    playRow->addStretch(1);
     left->addLayout(playRow);
 
     m_progress = new ProgressBar(hero);

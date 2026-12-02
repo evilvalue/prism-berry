@@ -23,6 +23,7 @@
 #include <QDockWidget>
 #include <QEnterEvent>
 #include <QEvent>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFont>
@@ -62,6 +63,7 @@
 #include <QPushButton>
 #include <QRadialGradient>
 #include <QResizeEvent>
+#include <QKeyEvent>
 #include <QScreen>
 #include <QScrollArea>
 #include <QShortcut>
@@ -69,9 +71,9 @@
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QStatusBar>
-#include <QTabWidget>
 #include <QStorageInfo>
 #include <QSystemTrayIcon>
+#include <QTextStream>
 #include <QTimer>
 #include <QToolBar>
 #include <QUrl>
@@ -87,21 +89,19 @@
 #include "LaunchMode.h"
 #include "berry/BerryAuth.h"
 #include "berry/BerryDevTools.h"
+#include "berry/BerryShortcuts.h"
 #include "berry/BerryConfig.h"
 #include "berry/BerryInstance.h"
 #include "berry/BerryPackSync.h"
 #include "berry/BerryPing.h"
 #include "berry/BerryServers.h"
 #include "berry/BerrySkin.h"
-#include "berry/DevConsole.h"
-#include "berry/BerryPublishPage.h"
 #include "berry/BerrySkin3D.h"
 #include "berry/BerryTheme.h"
 #include "berry/BerryTweaks.h"
 #include "berry/BerryUpdater.h"
 #include "minecraft/MinecraftInstance.h"
 #include "minecraft/launch/MinecraftTarget.h"
-#include "ui/InstanceWindow.h"
 #include "settings/SettingsObject.h"
 #include "translations/TranslationsModel.h"
 
@@ -407,6 +407,7 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
     theme::apply(this);
 
     m_shot = qEnvironmentVariableIsSet("BERRY_UI_SHOT");
+    m_selfTest = qEnvironmentVariableIsSet("BERRY_SELFTEST");
 
     // Floating notice: Prism errors arrive as message boxes, and hiding those
     // while the user is on another page used to hide the error completely.
@@ -626,34 +627,33 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
     });
     m_ambient->start();
 
-    auto* escape = new QShortcut(QKeySequence(Qt::Key_Escape), this);
+    // Esc is shared with the developer module: both windows read the same
+    // combination from berry::shortcuts instead of hard-coding it.
+    auto* escape = new QShortcut(shortcuts::back(), this);
     escape->setContext(Qt::WidgetWithChildrenShortcut);
     connect(escape, &QShortcut::activated, this, [this] {
         if (m_drawerOpen)
             toggleSkinDrawer(false);
     });
 
-    // ------------------------------------------------------------------ state
-    if (m_shot) {
-        setPill(m_chip, tr("Готово к игре"), ToneOk);
-        if (m_server && m_server->count() > 0 && !m_servers.isEmpty())
-            m_server->setItemText(0, tr("%1 · 3 в игре").arg(m_servers.first().name));
-        m_status->setText(tr("Сборка готова"));
-        m_play->setEnabled(true);
-        m_join->setEnabled(true);
-        refreshSkins();
-        m_progress->hide();
-        m_retry->hide();
-        setStatusLabel(m_authStatus, tr("Вход выполнен. Ник в вайтлисте."), theme::Ok);
-        setStatusLabel(m_skinStatus, tr("Скины готовы: изменения видны в игре сразу."), theme::Ok);
-        if (m_navAccountName)
-            m_navAccountName->setText(QStringLiteral("Steve"));
-        if (m_navAccountState)
-            m_navAccountState->setText(tr("вход выполнен"));
-        refreshDiagnostics();
-        return;
+    // The settings card has a keyboard path as well, on the same handler the
+    // button calls. Without the module the card does not exist, so the key is
+    // not registered either and nothing swallows Ctrl+E.
+    if (!devToolsDir().isEmpty()) {
+        auto* devToolsKey = new QShortcut(shortcuts::devTools(), this);
+        devToolsKey->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(devToolsKey, &QShortcut::activated, this, &Panel::launchDevTools);
     }
 
+    // Review hook: drive the card the way a developer does (see reviewDevTools).
+    // It only runs when asked, so a normal launch has no timer and no report.
+    if (qEnvironmentVariableIsSet("BERRY_DEVTOOLS_OPEN"))
+        QTimer::singleShot(1500, this, [this] { reviewDevTools(qEnvironmentVariable("BERRY_DEVTOOLS_OPEN")); });
+
+    // ------------------------------------------------------------------ state
+    // BERRY_UI_SHOT only turns off animations; the pages it renders must show
+    // the real state, otherwise a review screenshot hides exactly the defects
+    // it is meant to catch.
     QString error;
     m_instance = InstanceSetup::ensure(&error);
     if (!m_instance) {
@@ -673,8 +673,14 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
 
     m_loading = true;
     m_memory->setValue(qBound(2, m_instance->settings()->get(QStringLiteral("MaxMemAlloc")).toInt() / 1024, 32));
-    if (m_instance->settings()->get(QStringLiteral("OverrideJavaLocation")).toBool())
-        m_javaPath->setText(QDir::toNativeSeparators(m_instance->settings()->get(QStringLiteral("JavaPath")).toString()));
+    if (m_instance->settings()->get(QStringLiteral("OverrideJavaLocation")).toBool()) {
+        // The field is narrow and a long path scrolls to its tail; the tooltip
+        // keeps the full path readable.
+        const QString javaText =
+            QDir::toNativeSeparators(m_instance->settings()->get(QStringLiteral("JavaPath")).toString());
+        m_javaPath->setText(javaText);
+        m_javaPath->setToolTip(javaText);
+    }
     m_nick->setText(m_auth->nick().isEmpty() ? QString() : m_auth->nick());
 
     // Always keep an offline account selected, so Minecraft never asks for a
@@ -691,6 +697,8 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
     m_loading = false;
 
     connect(m_instance, &BaseInstance::runningStatusChanged, this, [this] {
+        if (!m_instance->isRunning())
+            m_launching = false;
         refreshLaunch();
         if (m_instance->isRunning())
             return;
@@ -720,11 +728,12 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
     connect(m_pollTimer, &QTimer::timeout, m_auth, &TelegramAuth::poll);
 
     connect(m_auth, &TelegramAuth::message, this, [this](const QString& text, bool failure) {
-        setStatusLabel(m_authStatus, text, failure ? theme::Err : theme::Muted);
+        authNote(text, failure ? theme::Err : theme::Muted);
         refreshAuth();
     });
     connect(m_auth, &TelegramAuth::authenticated, this, [this](const QString& nick) {
         TelegramAuth::useOfflineAccount(nick);
+        m_authNote.clear();
         refreshAuth();
     });
 
@@ -976,46 +985,6 @@ void Panel::capturePages(const QString& dir)
     }
 }
 
-void Panel::capturePublish(const QString& dir)
-{
-    if (!m_instance)
-        return;
-    QDir().mkpath(dir);
-    // The editor is Prism's own Edit Instance window: every page stays, and the
-    // publish page is added on top of them.
-    auto* window = new InstanceWindow(m_instance);
-    QCoreApplication::processEvents();
-    QApplication::processEvents();
-    window->grab().save(QDir(dir).filePath(QStringLiteral("edit-instance-default.png")));
-    window->selectPage(QStringLiteral("berry_publish"));
-    QCoreApplication::processEvents();
-    QApplication::processEvents();
-    window->grab().save(QDir(dir).filePath(QStringLiteral("edit-instance.png")));
-    if (auto* page = window->findChild<BerryPublishPage*>()) {
-        page->showPreviewTab();
-        QCoreApplication::processEvents();
-        QApplication::processEvents();
-        window->grab().save(QDir(dir).filePath(QStringLiteral("edit-instance-preview.png")));
-    }
-    window->close();
-}
-
-void Panel::captureDevConsole(const QString& dir)
-{
-    const QString devTools = devToolsDir();
-    // The console ships with the developer module; without it there is nothing
-    // to render.
-    if (devTools.isEmpty())
-        return;
-    QDir().mkpath(dir);
-    DevConsole console(devTools, envValue(devTools, QStringLiteral("PACKWIZ_DIR")));
-    console.show();
-    QCoreApplication::processEvents();
-    QApplication::processEvents();
-    console.grab().save(QDir(dir).filePath(QStringLiteral("console.png")));
-    console.close();
-}
-
 bool Panel::signedIn() const
 {
     return m_auth && m_auth->tokenState() == TelegramAuth::TokenState::Ok;
@@ -1056,10 +1025,22 @@ void Panel::fadeInPage(QWidget* page)
     connect(animation, &QPropertyAnimation::finished, page, [page] { page->setGraphicsEffect(nullptr); });
     animation->start(QAbstractAnimation::DeleteWhenStopped);
 }
+void Panel::authNote(const QString& text, const QColor& color)
+{
+    m_authNote = text;
+    setStatusLabel(m_authStatus, text, color);
+}
+
 void Panel::refreshAuth()
 {
     const auto state = m_auth->tokenState();
     const bool pending = m_auth->pending();
+
+    // A finished attempt leaves no note behind: once the token is on disk the
+    // state text below is the truth, and a stale "Запрашиваю ссылку…" must not
+    // survive next to a working session.
+    if (state == TelegramAuth::TokenState::Ok && !pending)
+        m_authNote.clear();
     const QString nick = m_auth->tokenNick().isEmpty() ? m_auth->nick() : m_auth->tokenNick();
 
     if (state == TelegramAuth::TokenState::Ok) {
@@ -1089,16 +1070,29 @@ void Panel::refreshAuth()
             m_pollTimer->stop();
     }
 
-    // These lines describe the token already on disk. While a fresh login is
-    // waiting for Start they would replace "Ждём Start в Telegram…" with a red
-    // warning about the previous session, so stay quiet until the attempt ends.
-    if (!pending) {
-        if (state == TelegramAuth::TokenState::Expired)
-            setStatusLabel(m_authStatus, tr("Сессия истекла — войди снова."), theme::Warn);
-        else if (state == TelegramAuth::TokenState::OtherNick)
-            setStatusLabel(m_authStatus, tr("Токен выдан другому нику."), theme::Err);
-        else if (state == TelegramAuth::TokenState::Broken)
-            setStatusLabel(m_authStatus, tr("Файл токена повреждён — войди снова."), theme::Err);
+    // The line under the nick describes the saved session; it must agree with
+    // the button and the account card, so every state gets its own text.
+    if (m_authNote.isEmpty()) {
+        QString text = tr("Введи ник и подтверди вход в Telegram.");
+        QColor tone = theme::Dim;
+        if (state == TelegramAuth::TokenState::Ok) {
+            text = tr("Вход выполнен — ник закреплён за аккаунтом.");
+            tone = theme::Ok;
+        } else if (state == TelegramAuth::TokenState::Expired) {
+            text = tr("Сессия истекла — войди снова.");
+            tone = theme::Warn;
+        } else if (state == TelegramAuth::TokenState::OtherNick) {
+            text = tr("Токен выдан другому нику.");
+            tone = theme::Err;
+        } else if (state == TelegramAuth::TokenState::Broken) {
+            text = tr("Файл токена повреждён — войди снова.");
+            tone = theme::Err;
+        }
+        if (pending) {
+            text = tr("Ждём Start в Telegram…");
+            tone = theme::Muted;
+        }
+        setStatusLabel(m_authStatus, text, tone);
     }
 
     refreshLaunch();
@@ -1108,20 +1102,19 @@ void Panel::onAuthClicked()
 {
     if (m_auth->pending()) {
         if (m_auth->openPendingLink())
-            setStatusLabel(m_authStatus, tr("Открываю Telegram — нажми Start в боте."), theme::Muted);
+            authNote(tr("Открываю Telegram — нажми Start в боте."), theme::Muted);
         else
-            setStatusLabel(m_authStatus, tr("Не удалось открыть Telegram — скопируй ссылку кнопкой ниже."),
-                           theme::Warn);
+            authNote(tr("Не удалось открыть Telegram — скопируй ссылку кнопкой ниже."), theme::Warn);
         return;
     }
 
     const QString nick = m_nick->text().trimmed();
     if (nick.isEmpty()) {
-        setStatusLabel(m_authStatus, tr("Введи ник — 3–16 символов, латиница, цифры и _."), theme::Warn);
+        authNote(tr("Введи ник — 3–16 символов, латиница, цифры и _."), theme::Warn);
         return;
     }
 
-    setStatusLabel(m_authStatus, tr("Запрашиваю ссылку у сервера…"), theme::Muted);
+    authNote(tr("Запрашиваю ссылку у сервера…"), theme::Muted);
     m_auth->start(nick);
 }
 
@@ -1137,8 +1130,8 @@ void Panel::refreshLaunch()
 
     const bool running = m_instance->isRunning();
     const bool ready = m_syncFinished && signedIn();
-    m_play->setText(running ? tr("Запущено") : tr("Играть"));
-    m_play->setEnabled(!running && ready);
+    m_play->setText(running ? tr("Запущено") : (m_launching ? tr("Запускаю…") : tr("Играть")));
+    m_play->setEnabled(!running && ready && !m_launching);
     if (m_join)
         m_join->setEnabled(!running && ready && !m_servers.isEmpty());
 
@@ -1148,6 +1141,8 @@ void Panel::refreshLaunch()
         setPill(m_chip, tr("Игра запущена"), ToneAccent);
     else if (ready)
         setPill(m_chip, tr("Готово к игре"), ToneOk);
+    else if (m_syncCancelled)
+        setPill(m_chip, tr("Обновление отменено"), ToneWarn);
     else if (!signedIn())
         setPill(m_chip, tr("Нужен вход"), ToneWarn);
     else
@@ -1189,64 +1184,160 @@ void Panel::removeLegacyAutomodpack()
 
 QString Panel::devToolsDir() const
 {
-    // Same lookup as the publish page: the developer module is installed
-    // separately, so it is looked for next to the launcher and its data.
+    // The module is installed separately from the launcher, so it is looked for
+    // next to the launcher and its data. Nothing else in the launcher reads the
+    // module's files: the editor is the module's own program.
     return berry::findDevToolsDir(APPLICATION->dataRoot(), QCoreApplication::applicationDirPath(),
                                   berry::devToolsOverrideDir());
 }
 
-QString Panel::envValue(const QString& dir, const QString& key) const
+namespace {
+
+/// Review hook: the launcher -> module hand-off is checked from a script, so
+/// every outcome is appended to BERRY_DEVTOOLS_REPORT when that is set.
+void reportDevTools(const QString& line)
 {
-    QFile file(QDir(dir).filePath(QStringLiteral(".env")));
-    if (!file.open(QIODevice::ReadOnly))
-        return QString();
-    const QStringList lines = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'));
-    for (const QString& raw : lines) {
-        const QString line = raw.trimmed();
-        if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
-            continue;
-        const int equals = line.indexOf(QLatin1Char('='));
-        if (equals <= 0 || line.left(equals).trimmed() != key)
-            continue;
-        QString value = line.mid(equals + 1).trimmed();
-        if (value.size() >= 2 && (value.front() == QLatin1Char('"') || value.front() == QLatin1Char('\'')) &&
-            value.front() == value.back())
-            value = value.mid(1, value.size() - 2);
-        return value;
-    }
-    return QString();
+    const QString path = qEnvironmentVariable("BERRY_DEVTOOLS_REPORT");
+    if (path.isEmpty())
+        return;
+    QFile file(path);
+    if (file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text))
+        QTextStream(&file) << line << '\n';
 }
 
-void Panel::openEditor()
-{
-    if (!m_instance) {
-        if (m_devStatus)
-            m_devStatus->setText(tr("Сборка ещё не готова."));
-        return;
-    }
-    if (m_instance->isRunning() && m_devStatus)
-        m_devStatus->setText(tr("Minecraft запущен: файлы, которые держит игра, не сохранятся."));
+}  // namespace
 
-    // Full Edit Instance (version, modpack, mods, resource packs, worlds,
-    // servers, settings, logs) with the publishing page on top of it. The
-    // editor never depends on the developer module: the publish page checks the
-    // pack checkout itself and explains what is missing on its own screen.
-    auto* window = new InstanceWindow(m_instance);
-    if (window->width() < 1000 || window->height() < 640)
-        window->resize(1120, 760);
+bool Panel::launchDevTools()
+{
+    // The whole build editor - file selection, publishing, backups, the packwiz
+    // console and the SFTP panel - is the developer module's own program. The
+    // launcher only starts it, so there is no publishing logic here to drift
+    // away from the module.
+    //
+    // A failure goes to the card's own line and to the panel's message line and
+    // toast: Ctrl+E works from any page, and a line under a card the developer
+    // is not looking at is the same as silence.
+    const auto refuse = [this](const QString& message) {
+        if (m_devStatus)
+            m_devStatus->setText(message);
+        notice(message);
+        reportDevTools(QStringLiteral("failed: ") + message);
+        return false;
+    };
+
+    // A module found through ".." would otherwise be reported as
+    // dist\..\..\berry-devtools; the card shows the folder that really exists.
+    const QString found = devToolsDir();
+    if (found.isEmpty())
+        return refuse(tr("Модуль разработчика не установлен: нет push.ps1 рядом с лаунчером."));
+    const QString canonical = QFileInfo(found).canonicalFilePath();
+    const QString dir = canonical.isEmpty() ? found : canonical;
+
+    // The editor is the module's own Qt binary, built from the same publishing
+    // page the launcher used to ship. Its folder comes first, then the launcher's
+    // own folder, so a module installed next to the launcher also works.
+    QString editor = QDir(dir).filePath(QStringLiteral("berry-devtools-qt.exe"));
+    if (!QFileInfo::exists(editor))
+        editor = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("berry-devtools-qt.exe"));
+
+    if (!QFileInfo::exists(editor)) {
+        // The module has exactly one editor: the Qt binary. A module without it
+        // is half-installed, and saying so is better than starting something
+        // else that no longer exists.
+        return refuse(tr("В папке модуля нет berry-devtools-qt.exe: собери его (tools\\build-launcher.bat) "
+                         "и положи рядом с push.ps1 — %1")
+                          .arg(QDir::toNativeSeparators(dir)));
+    }
+
+    // gameRoot is <instance>/minecraft: the editor works on the instance itself.
+    const QString instanceRoot = m_instance ? QFileInfo(m_instance->gameRoot()).dir().absolutePath() : QString();
+
+    // One editor per instance. A second press brings the open window forward
+    // instead of starting a process that would overwrite the same state files;
+    // the check asks the editor's own channel, so a hand-started exe counts too.
+    if (!instanceRoot.isEmpty()) {
+        const berry::EditorProbe probe = berry::askRunningEditor(instanceRoot);
+        if (probe == berry::EditorProbe::Raised) {
+            if (m_devStatus)
+                m_devStatus->setText(tr("Редактор уже открыт — окно поднято наверх."));
+            reportDevTools(QStringLiteral("already open"));
+            return true;
+        }
+        if (probe == berry::EditorProbe::Silent) {
+            // Something holds the channel and never answers. A second editor
+            // would fight over the same state file, so the developer is told
+            // what to do instead of being given a duplicate window.
+            berry::logEditorStart(QStringLiteral("start refused: channel held but silent"));
+            return refuse(tr("Редактор сборки не отвечает: закройте berry-devtools-qt.exe в диспетчере "
+                             "задач и откройте снова."));
+        }
+    }
+
+    QStringList editorArgs;
+    if (!instanceRoot.isEmpty())
+        editorArgs << QStringLiteral("--instance") << QDir::toNativeSeparators(instanceRoot);
+
+    // Detached: the editor is its own window and survives the launcher. The
+    // working directory is the module folder, so it does not matter where the
+    // launcher itself was started from.
+    qint64 pid = 0;
+    if (!QProcess::startDetached(editor, editorArgs, dir, &pid))
+        return refuse(tr("Не удалось запустить редактор: %1").arg(QDir::toNativeSeparators(editor)));
+
+    const bool gameRunning = m_instance && m_instance->isRunning();
+    if (m_devStatus)
+        m_devStatus->setText(gameRunning ? tr("Редактор сборки открыт отдельным окном модуля. Minecraft "
+                                              "запущен: правки сборки лучше делать после выхода из игры.")
+                                         : tr("Редактор сборки открыт отдельным окном модуля."));
+    reportDevTools(QStringLiteral("started pid=%1 exe=%2 module=%3")
+                       .arg(pid)
+                       .arg(QDir::toNativeSeparators(editor), QDir::toNativeSeparators(dir)));
+    return true;
 }
 
-void Panel::openDevConsole()
+void Panel::reviewDevTools(const QString& how)
 {
-    const QString dir = devToolsDir();
-    if (dir.isEmpty()) {
-        if (m_devStatus)
-            m_devStatus->setText(tr("Модуль разработчика не установлен: нет push.ps1 рядом с лаунчером."));
-        return;
+    // The card lives on the settings page (1 in the nav, right after the home
+    // page), so a click opens that page first — that is what a developer does.
+    // Ctrl+E is pressed from whatever page is open, which proves it works from
+    // anywhere and not only next to the card.
+    const bool click = how != QLatin1String("key");
+    if (click)
+        goToPage(1);
+
+    if (m_devPush)
+        reportDevTools(QStringLiteral("tooltip=%1").arg(m_devPush->toolTip()));
+
+    if (!click) {
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_E, Qt::ControlModifier);
+        QKeyEvent release(QEvent::KeyRelease, Qt::Key_E, Qt::ControlModifier);
+        QCoreApplication::sendEvent(this, &press);
+        QCoreApplication::sendEvent(this, &release);
+    } else if (m_devPush) {
+        // A press and a release in the middle of the button: that is all
+        // QPushButton needs to emit clicked().
+        const QPoint centre = m_devPush->rect().center();
+        const QPointF onScreen = QPointF(m_devPush->mapToGlobal(centre));
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(centre), onScreen, Qt::LeftButton, Qt::LeftButton,
+                          Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(centre), onScreen, Qt::LeftButton, Qt::NoButton,
+                            Qt::NoModifier);
+        QCoreApplication::sendEvent(m_devPush, &press);
+        QCoreApplication::sendEvent(m_devPush, &release);
     }
 
-    DevConsole console(dir, envValue(dir, QStringLiteral("PACKWIZ_DIR")), this);
-    console.exec();
+    // Read back the lines a person would see, keep a picture of the panel, and
+    // leave: a run that stayed open would be a hang, not a result.
+    QTimer::singleShot(1200, this, [this] {
+        if (m_devStatus)
+            reportDevTools(QStringLiteral("status=%1").arg(m_devStatus->text()));
+        if (m_toast && m_toast->isVisible())
+            reportDevTools(QStringLiteral("toast=%1").arg(m_toast->text()));
+        const QString report = qEnvironmentVariable("BERRY_DEVTOOLS_REPORT");
+        if (!report.isEmpty())
+            grab().save(report.left(report.lastIndexOf(QLatin1Char('.'))) + QStringLiteral(".png"));
+        qApp->quit();
+    });
 }
 
 void Panel::startSync()
@@ -1260,8 +1351,11 @@ void Panel::startSync()
     }
 
     m_syncFinished = false;
+    m_syncCancelled = false;
     // notice() paints the label orange; a fresh attempt is a normal status.
-    m_status->setStyleSheet(QString());
+    // The background is part of the style on purpose: clearing the sheet
+    // instead let the label paint the window colour as an opaque strip.
+    m_status->setStyleSheet(QStringLiteral("color:%1; background:transparent;").arg(theme::Muted.name()));
     refreshLaunch();
 
     if (!m_sync) {
@@ -1276,19 +1370,55 @@ void Panel::startSync()
             m_progress->show();
             m_progress->setMaximum(total);
             m_progress->setValue(done);
-            m_statusBase = tr("Обновление: %1 (%2/%3)").arg(QFileInfo(file).fileName()).arg(done).arg(total);
+            // Count first: the file name is long and gets wrapped, the number
+            // of the step is what the player watches.
+            m_statusBase = tr("Обновление %2/%3: %1").arg(QFileInfo(file).fileName()).arg(done).arg(total);
             m_status->setText(m_statusBase);
         });
         connect(m_sync, &PackSync::finished, this, [this](bool ok, const QString& error) {
             m_progress->hide();
+            m_retry->setText(tr("Повторить"));
+            m_retry->setToolTip(QString());
+            static_cast<Button*>(m_retry)->setGlyph(theme::Icon::Refresh);
             m_retry->setVisible(!ok);
             if (!ok) {
+                // A cancelled pass is the player's decision, not a failure: the
+                // state has to say what actually happened to the build, and
+                // whether playing the installed one is still safe.
+                if (m_sync && m_sync->cancelled()) {
+                    m_syncCancelled = true;
+                    const bool wrote = m_sync->changesWritten() > 0;
+                    m_syncFinished = !wrote && m_sync->hasInstalledState();
+                    m_status->setStyleSheet(
+                        QStringLiteral("color:%1; background:transparent;").arg(theme::Warn.name()));
+                    m_status->setText(m_syncFinished
+                                          ? tr("Обновление отменено — сборка не изменилась, играть можно.")
+                                          : tr("Обновление отменено на середине — нажми «Повторить», чтобы докачать."));
+                    if (m_syncFinished) {
+                        Tweaks::applyAll();
+                        rebuildModSwitches();
+                        installMissingOptionalMods();
+                    }
+                    refreshLaunch();
+                    refreshDiagnostics();
+                    if (m_selfTest && !m_selfTestDone) {
+                        m_selfTestDone = true;
+                        QTimer::singleShot(300, this, &Panel::runSelfTest);
+                    }
+                    return;
+                }
                 // The site is unreachable but the pack is already installed:
                 // a temporary outage must not lock the player out of the game.
                 if (m_sync && m_sync->indexUnreachable() && m_sync->hasInstalledState()) {
                     m_syncFinished = true;
-                    m_status->setStyleSheet(QStringLiteral("color:%1;").arg(theme::Warn.name()));
-                    m_status->setText(tr("Сайт сборки недоступен — запускаю установленную версию."));
+                    m_status->setStyleSheet(
+                        QStringLiteral("color:%1; background:transparent;").arg(theme::Warn.name()));
+                    // The player needs both facts: the build still runs, and
+                    // what to do about it. The reason stays in the tooltip.
+                    m_status->setText(
+                        tr("Сайт сборки недоступен — играю установленную версию. "
+                           "Проверь интернет и нажми «Повторить»."));
+                    m_status->setToolTip(error);
                     Tweaks::applyAll();
                     rebuildModSwitches();
                     installMissingOptionalMods();
@@ -1298,7 +1428,11 @@ void Panel::startSync()
                 }
                 // Never let the player start the game on a half-updated pack.
                 m_syncFinished = false;
-                m_status->setText(tr("Не удалось обновить: %1").arg(error));
+                // The sync's own messages already start with "Не удалось…":
+                // prefixing them again read as "Не удалось обновить: Не удалось…".
+                m_status->setText(error.startsWith(QStringLiteral("Не удалось"))
+                                      ? error
+                                      : tr("Не удалось обновить: %1").arg(error));
                 refreshLaunch();
                 refreshDiagnostics();
                 return;
@@ -1319,12 +1453,17 @@ void Panel::startSync()
                 if (m_shaders)
                     m_shaders->setChecked(Tweaks::shadersEnabled());
                 m_syncFinished = true;
-                m_status->setStyleSheet(QString());
+                m_status->setStyleSheet(
+                    QStringLiteral("color:%1; background:transparent;").arg(theme::Muted.name()));
                 m_status->setText(tr("Сборка готова"));
                 installMissingOptionalMods();
                 refreshLaunch();
                 refreshDiagnostics();
                 refreshSkins();
+                if (m_selfTest && !m_selfTestDone) {
+                    m_selfTestDone = true;
+                    QTimer::singleShot(300, this, &Panel::runSelfTest);
+                }
             });
         });
     }
@@ -1332,10 +1471,84 @@ void Panel::startSync()
     m_progress->setMaximum(0);
     m_progress->setValue(0);
     m_progress->show();
-    m_retry->hide();
+    // One button, two jobs: while a pass runs it stops it.
+    m_retry->setText(tr("Отменить"));
+    m_retry->setToolTip(tr("Остановить обновление"));
+    static_cast<Button*>(m_retry)->setGlyph(theme::Icon::Close);
+    m_retry->show();
     m_statusBase = tr("Проверка файлов сборки…");
     m_status->setText(m_statusBase);
+    m_status->setToolTip(QString());
     m_sync->start();
+}
+
+void Panel::onSyncClicked()
+{
+    if (m_sync && m_sync->isRunning()) {
+        m_sync->abort();
+        return;
+    }
+    startSync();
+}
+
+void Panel::runSelfTest()
+{
+    const QString dir = qEnvironmentVariable("BERRY_SELFTEST");
+    if (dir.isEmpty())
+        return;
+    QDir().mkpath(dir);
+    QStringList report;
+
+    // 1) Two clicks on a ready "Играть" must reach the launcher once.
+    if (m_syncFinished) {
+        m_play->click();
+        onPlay();  // the button is disabled by now; the flag itself must refuse
+        report << QStringLiteral("play_clicks=2 launch_attempts=%1 during_launch_enabled=%2 during_launch_text=%3")
+                      .arg(m_launchAttempts)
+                      .arg(m_play->isEnabled() ? 1 : 0)
+                      .arg(m_play->text());
+        m_launching = false;
+        refreshLaunch();
+        report << QStringLiteral("play_after_reset_enabled=%1 play_after_reset_text=%2")
+                      .arg(m_play->isEnabled() ? 1 : 0)
+                      .arg(m_play->text());
+    } else {
+        report << QStringLiteral("play_clicks=skipped build_not_ready");
+    }
+
+    // 2) A second start while a pass runs must be ignored by PackSync itself.
+    startSync();
+    const int first = m_sync ? m_sync->startCount() : -1;
+    startSync();
+    const int second = m_sync ? m_sync->startCount() : -1;
+    report << QStringLiteral("sync_start_calls=2 start_count_before=%1 after_second=%2 second_was_ignored=%3")
+                  .arg(first)
+                  .arg(second)
+                  .arg(first == second ? 1 : 0);
+    report << QStringLiteral("while_running_retry_text=%1 retry_visible=%2 progress_visible=%3")
+                  .arg(m_retry->text())
+                  .arg(m_retry->isVisible() ? 1 : 0)
+                  .arg(m_progress->isVisible() ? 1 : 0);
+    grab().save(QDir(dir).filePath(QStringLiteral("selftest-running.png")));
+
+    // 3) Cancel must end the pass and put the controls into a honest state.
+    if (m_sync && m_sync->isRunning())
+        m_sync->abort();
+    report << QStringLiteral("cancel_status=%1").arg(m_status->text());
+    report << QStringLiteral("cancel_progress_visible=%1 retry_visible=%2 retry_text=%3")
+                  .arg(m_progress->isVisible() ? 1 : 0)
+                  .arg(m_retry->isVisible() ? 1 : 0)
+                  .arg(m_retry->text());
+    report << QStringLiteral("cancel_play_enabled=%1 chip=%2 sync_finished=%3")
+                  .arg(m_play->isEnabled() ? 1 : 0)
+                  .arg(m_chip->text())
+                  .arg(m_syncFinished ? 1 : 0);
+    grab().save(QDir(dir).filePath(QStringLiteral("selftest-cancelled.png")));
+
+    QFile out(QDir(dir).filePath(QStringLiteral("selftest.txt")));
+    if (out.open(QIODevice::WriteOnly | QIODevice::Text))
+        out.write(report.join(QLatin1Char('\n')).toUtf8() + '\n');
+    qApp->quit();
 }
 
 void Panel::startPing()
@@ -1544,6 +1757,13 @@ void Panel::installUpdate()
     if (!m_updater)
         return;
 
+    // A second click while the download runs must not start another download.
+    if (m_updater->isDownloading()) {
+        if (m_aboutStatus)
+            m_aboutStatus->setText(tr("Скачивание уже идёт…"));
+        return;
+    }
+
     if (m_updateReady) {
         if (m_instance && m_instance->isRunning()) {
             // Do not lose the click: installing quits the launcher, and a
@@ -1583,7 +1803,9 @@ void Panel::installUpdate()
 
 void Panel::onPlay()
 {
-    if (!m_instance || m_instance->isRunning())
+    // A second click while the first one is still starting would launch a
+    // second Minecraft: the instance is not "running" yet at that moment.
+    if (!m_instance || m_instance->isRunning() || m_launching)
         return;
 
     if (!signedIn()) {
@@ -1600,9 +1822,30 @@ void Panel::onPlay()
     }
 
     Tweaks::applyAll();
+    m_launching = true;
+    m_play->setEnabled(false);
+    m_play->setText(tr("Запускаю…"));
+    // Self-test hook: counts the real decision without starting java, so a
+    // repeated-click check does not open a game on the reviewer's machine.
+    if (m_selfTest) {
+        ++m_launchAttempts;
+        return;
+    }
     // Plain launch: the player lands in the main menu, not on the server.
-    if (!APPLICATION->launch(m_instance, LaunchMode::Normal))
+    if (!APPLICATION->launch(m_instance, LaunchMode::Normal)) {
+        m_launching = false;
         notice(tr("Запуск не удался — проверь аккаунт и Java."));
+        refreshLaunch();
+        return;
+    }
+    // Prism reports a failed start asynchronously or not at all; without this
+    // the button would stay on "Запускаю…" forever.
+    QTimer::singleShot(60 * 1000, this, [this] {
+        if (!m_instance || m_instance->isRunning())
+            return;
+        m_launching = false;
+        refreshLaunch();
+    });
 }
 
 void Panel::onJoin()
@@ -1643,7 +1886,7 @@ void Panel::notice(const QString& text)
         return;
     m_statusBase = text;
     m_status->setText(text);
-    m_status->setStyleSheet(QStringLiteral("color:%1;").arg(theme::Warn.name()));
+    m_status->setStyleSheet(QStringLiteral("color:%1; background:transparent;").arg(theme::Warn.name()));
 }
 
 void Panel::showToast(const QString& text)
@@ -1822,22 +2065,11 @@ void installSoloUi(QMainWindow* window)
     // builds that set BERRY_UI_SHOT; it never runs in a normal launch.
     if (qEnvironmentVariableIsSet("BERRY_UI_SHOT")) {
         const QString dir = qEnvironmentVariable("BERRY_UI_SHOT");
-        QTimer::singleShot(1200, panel, [panel, dir] {
+        // BERRY_UI_SHOT_DELAY captures a later state (finished sync instead of
+        // "updating") without changing the normal delay.
+        const int delay = qEnvironmentVariableIntValue("BERRY_UI_SHOT_DELAY");
+        QTimer::singleShot(delay > 0 ? delay : 1200, panel, [panel, dir] {
             panel->capturePages(dir);
-            qApp->quit();
-        });
-    }
-    if (qEnvironmentVariableIsSet("BERRY_PUBLISH_SHOT")) {
-        const QString dir = qEnvironmentVariable("BERRY_PUBLISH_SHOT");
-        QTimer::singleShot(1500, panel, [panel, dir] {
-            panel->capturePublish(dir);
-            qApp->quit();
-        });
-    }
-    if (qEnvironmentVariableIsSet("BERRY_CONSOLE_SHOT")) {
-        const QString dir = qEnvironmentVariable("BERRY_CONSOLE_SHOT");
-        QTimer::singleShot(1500, panel, [panel, dir] {
-            panel->captureDevConsole(dir);
             qApp->quit();
         });
     }

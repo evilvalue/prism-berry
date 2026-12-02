@@ -57,8 +57,10 @@ class Panel : public QWidget {
     /// Development helper: renders every page to <dir>/page-N.png. Only used
     /// when BERRY_UI_SHOT is set, so the UI can be reviewed without a display.
     void capturePages(const QString& dir);
-    void capturePublish(const QString& dir);
-    void captureDevConsole(const QString& dir);
+
+    /// Starts the build editor of the developer module (berry-devtools-qt.exe).
+    /// This is the launcher's entire involvement with the editor.
+    bool launchDevTools();
 
    protected:
     void paintEvent(QPaintEvent* event) override;
@@ -76,14 +78,24 @@ class Panel : public QWidget {
     QWidget* page(QWidget* content);
 
     void refreshAuth();
+    /// One-off note under the nick (server message, copied link, validation).
+    /// It wins over the state text until the attempt finishes.
+    void authNote(const QString& text, const QColor& color);
     void refreshLaunch();
     void removeLegacyAutomodpack();
     QString devToolsDir() const;
-    QString envValue(const QString& dir, const QString& key) const;
-    void openEditor();
-    void openDevConsole();
     void refreshDiagnostics();
     void startSync();
+    /// The one button next to Play: cancel a running pass, retry a failed one.
+    void onSyncClicked();
+    /// Development check (BERRY_SELFTEST): drives the real slots and writes
+    /// down what actually happened, instead of a report written by hand.
+    void runSelfTest();
+    /// Development check (BERRY_DEVTOOLS_OPEN): opens the build card and clicks
+    /// it, or sends Ctrl+E, then writes what the panel shows to
+    /// BERRY_DEVTOOLS_REPORT and quits.
+    void reviewDevTools(const QString& how);
+    void goToPage(int index);
     void startPing();
     void onPlay();
     void onJoin();
@@ -94,7 +106,6 @@ class Panel : public QWidget {
     void checkUpdates();
     void installUpdate();
     bool signedIn() const;
-    void goToPage(int index);
     void showToast(const QString& text);
     void repositionToast();
 
@@ -118,7 +129,13 @@ class Panel : public QWidget {
     bool m_syncFinished = false;
     bool m_loading = false;
     bool m_shot = false;
+    bool m_launching = false;
+    bool m_syncCancelled = false;
+    bool m_selfTest = false;
+    bool m_selfTestDone = false;
+    int m_launchAttempts = 0;
     QString m_statusBase;
+    QString m_authNote;
     int m_busyFrame = 0;
     qreal m_ambientPhase = 0.0;
     QTimer* m_ambient = nullptr;

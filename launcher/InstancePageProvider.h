@@ -1,7 +1,6 @@
 #pragma once
 #include <FileSystem.h>
 #include <ui/pages/instance/DataPackPage.h>
-#include "berry/BerryPublishPage.h"
 #include "minecraft/MinecraftInstance.h"
 #include "ui/pages/BasePage.h"
 #include "ui/pages/BasePageProvider.h"
@@ -38,8 +37,6 @@ class InstancePageProvider : protected QObject, public BasePageProvider {
             return page;
         };
 
-        // BerryTrip's page comes first: the editor opens on it for developers.
-        add(new berry::BerryPublishPage(inst), tr("Публикация"));
         add(new LogPage(inst), tr("Журнал"));
         add(new VersionPage(inst), tr("Версия"));
         add(ManagedPackPage::createPage(inst), tr("Пак сборки"));
