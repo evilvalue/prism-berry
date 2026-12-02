@@ -186,6 +186,11 @@ void DevToolsWindow::buildMenus()
     snapshots->setToolTip(tr("Снимки того, что получили игроки и сервер: сделать, скопировать, отправить снова"));
     connect(snapshots, &QAction::triggered, m_page, &BerryPublishPage::showSnapshots);
 
+    auto* addToBuild = buildMenu->addAction(tr("Добавить в сборку…"));
+    addToBuild->setObjectName(QStringLiteral("act.add"));
+    addToBuild->setToolTip(tr("Скачать мод, ресурспак или шейдеры в выбранную сборку — живой пак или снапшот"));
+    connect(addToBuild, &QAction::triggered, m_page, &BerryPublishPage::addToBuild);
+
     auto* console = buildMenu->addAction(tr("Консоль packwiz"));
     console->setObjectName(QStringLiteral("act.console"));
     console->setShortcut(shortcuts::key(QStringLiteral("console")));

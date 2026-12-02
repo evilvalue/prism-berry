@@ -252,6 +252,7 @@ int runSelfTest(BerryPublishPage* page, DevToolsWindow* window, const QString& d
                           QStringLiteral("publish"), QStringLiteral("publishClient"),
                           QStringLiteral("publishServer"), QStringLiteral("stop"),
                           QStringLiteral("backups"), QStringLiteral("snapshots"),
+                          QStringLiteral("add"),
                           QStringLiteral("console"),
                           QStringLiteral("help"),    QStringLiteral("readme"),
                           QStringLiteral("about") };

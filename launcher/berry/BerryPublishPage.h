@@ -11,6 +11,9 @@
 
 #include <QColor>
 #include <QHash>
+#include <QJsonObject>
+
+#include <functional>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -27,6 +30,7 @@ class Instance;
 class QDialog;
 class QCheckBox;
 class QComboBox;
+class QNetworkAccessManager;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
@@ -83,6 +87,14 @@ class BerryPublishPage : public QWidget, public BasePage {
     /// Build snapshots: what players and the server receive, each side
     /// separately, with create/copy/push/delete.
     void showSnapshots();
+    /// Adds a mod/resource/shader pack to the build that is being edited
+    /// (the live pack or the selected snapshot).
+    void addToBuild();
+    /// Folder the editor edits right now: the selected snapshot's build, or
+    /// the live pack when no snapshot is selected.
+    QString buildRoot() const;
+    /// Selected snapshot name, empty for the live pack.
+    QString workingBuild() const { return m_build; }
     void showConsole();
     void publishAll();
     void publishServer();
@@ -116,6 +128,16 @@ class BerryPublishPage : public QWidget, public BasePage {
 
     /// Package folder the editor writes to (PACKWIZ_DIR from the module's .env).
     QString packRoot() const { return m_packRoot; }
+
+    /// Verification hook (`--ops`): runs one build operation through the same
+    /// functions the dialogs call, without any dialog. Returns an empty string
+    /// on success, otherwise what went wrong. Specs: `add-file|folder|path`,
+    /// `download|folder|url`, `modrinth|slug`, `remove|relPath`,
+    /// `select|snapshot`, `active|snapshot`, `copy|snapshot[|newName]`,
+    /// `publish|snapshot|side`.
+    QString reviewOperation(const QString& spec);
+    /// Output of the last script run (packwiz/git/SFTP), for the review log.
+    QString scriptLog() const;
 
    signals:
     /// Emitted when a script starts and ends, so the window can disable the
@@ -206,8 +228,30 @@ class BerryPublishPage : public QWidget, public BasePage {
     void snapshotBuildNow();
     void pushSnapshot(const QString& name, const QString& side);
     void copySnapshot(const QString& name);
+    void setActiveSnapshot(const QString& name);
     QString snapshotsDir() const;
     void updateSnapshotsButton();
+    /// Name of the snapshot players and the server are on, from
+    /// snapshots/active.json (written by push.py).
+    QString activeSnapshot() const;
+
+    // --- editing one build (live pack or a snapshot) -------------------
+    /// Fills the build picker and restores the selected build.
+    void refreshBuilds();
+    /// Switches the editor to another build and rereads everything.
+    void selectBuild(const QString& name);
+    void updateBuildBar();
+    /// Copies a file into `<build>/<folder>/`, asking before a replacement.
+    bool addFileToBuild(const QString& path, const QString& folder, QString* error = nullptr);
+    /// Downloads `url` into `<build>/<folder>/` and rescans when done.
+    void downloadIntoBuild(const QString& url, const QString& folder,
+                           std::function<void(bool, const QString&)> done = {});
+    /// `packwiz modrinth add` inside the selected build (refresh first).
+    void installFromModrinth(const QString& slug, std::function<void(bool, const QString&)> done = {});
+    void appendInstallLog(const QByteArray& output);
+    /// Deletes one file (and the jar of its metafile) from the selected build.
+    void removeFromBuild(int index);
+    bool removeFromBuild(const QString& relPath, bool confirm);
 
     // --- instance backups ---------------------------------------------
     void openBackups();
@@ -261,6 +305,8 @@ class BerryPublishPage : public QWidget, public BasePage {
     QString m_publishRoot;
     QString m_devToolsDir;
     QString m_selectionPath;
+    /// Snapshot being edited; empty means the live pack (PACKWIZ_DIR).
+    QString m_build;
     QVector<Item> m_items;
     QHash<int, bool> m_categoryEnabled;
     QHash<QString, bool> m_overrides;
@@ -301,9 +347,17 @@ class BerryPublishPage : public QWidget, public BasePage {
     bool m_stopped = false;
     bool m_selfTestMode = false;
     QStringList m_selfTestLog;
+    /// Exit code of the last push.ps1 run; -1 while it has not finished.
+    int m_lastScriptExit = -1;
     void record(const QString& id);
     QPushButton* m_backups = nullptr;
     QPushButton* m_snapshots = nullptr;
+    QComboBox* m_buildPick = nullptr;
+    QLabel* m_buildNote = nullptr;
+    QPushButton* m_addToBuild = nullptr;
+    bool m_buildsLoading = false;
+    QProcess* m_install = nullptr;
+    QNetworkAccessManager* m_net = nullptr;
     QPushButton* m_all = nullptr;
     QPushButton* m_none = nullptr;
     QLabel* m_serverStatus = nullptr;

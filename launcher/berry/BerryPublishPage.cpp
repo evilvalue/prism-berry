@@ -28,7 +28,9 @@
 #include <QDialog>
 #include <QDir>
 #include <QDirIterator>
+#include <QEventLoop>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QFont>
 #include <QGridLayout>
@@ -42,6 +44,9 @@
 #include <QMap>
 #include <QMenu>
 #include <QMessageBox>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QPlainTextEdit>
 #include <QPoint>
 #include <QProcess>
@@ -55,6 +60,7 @@
 #include <QStandardPaths>
 #include <QTabWidget>
 #include <QTextCursor>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -213,6 +219,39 @@ QString envValue(const QString& dir, const QString& key)
     return QString();
 }
 
+/// packwiz the way DevConsole and push.py find it: the module's .env first,
+/// then PATH, then the usual Go install locations. Installing a mod from
+/// Modrinth is the one thing here that cannot be done without it.
+QString findPackwizBinary(const QString& devToolsDir)
+{
+    QString configured = envValue(devToolsDir, QStringLiteral("PACKWIZ_EXE"));
+    if (!configured.isEmpty() && QFileInfo::exists(configured))
+        return configured;
+    const QString found = QStandardPaths::findExecutable(QStringLiteral("packwiz"));
+    if (!found.isEmpty())
+        return found;
+    const QString local = qEnvironmentVariable("LOCALAPPDATA");
+    const QStringList candidates{
+        QDir::home().filePath(QStringLiteral("go/bin/packwiz.exe")),
+        local.isEmpty() ? QString() : local + QStringLiteral("/Programs/Go/bin/packwiz.exe"),
+        QStringLiteral("C:/Program Files/Go/bin/packwiz.exe"),
+    };
+    for (const QString& candidate : candidates) {
+        if (!candidate.isEmpty() && QFileInfo::exists(candidate))
+            return candidate;
+    }
+    return QString();
+}
+
+QString folderForKind(const QString& kind)
+{
+    if (kind == QLatin1String("resourcepacks"))
+        return QStringLiteral("resourcepacks");
+    if (kind == QLatin1String("shaderpacks"))
+        return QStringLiteral("shaderpacks");
+    return QStringLiteral("mods");
+}
+
 }  // namespace
 
 QString BerryPublishPage::devToolsDir()
@@ -272,6 +311,7 @@ void BerryPublishPage::openedImpl()
     // window, so rescan. The ticks themselves live in .publish-state.json and
     // survive both this rescan and a launcher restart.
     loadState();
+    refreshBuilds();
     scan();
     populate();
     loadClients();
@@ -353,6 +393,17 @@ void BerryPublishPage::loadState()
         m_expandedFolded.insert(it.key(), it.value().toBool());
     m_savedCategory = state.value(QStringLiteral("category")).toInt(-1);
     m_savedTab = state.value(QStringLiteral("tab")).toInt(0);
+    // Which build the author was editing: a snapshot stays selected across
+    // restarts, exactly like the tabs and the ticked files. Without a saved
+    // choice the editor opens the build players are on, because that is the one
+    // a build editor is normally used for; with no snapshots it stays on the
+    // live pack.
+    m_build = state.value(QStringLiteral("build")).toString();
+    if (!state.contains(QStringLiteral("build"))) {
+        const QString active = activeSnapshot();
+        if (!active.isEmpty())
+            m_build = active;
+    }
 }
 
 bool BerryPublishPage::categoryEnabled(Category category) const
@@ -410,6 +461,7 @@ bool BerryPublishPage::saveState()
     block.insert(QStringLiteral("expanded"), expanded);
     block.insert(QStringLiteral("category"), m_savedCategory);
     block.insert(QStringLiteral("tab"), m_savedTab);
+    block.insert(QStringLiteral("build"), m_build);
 
     // Keep the other instances' blocks: the author may publish from more than
     // one instance, and each has its own idea of what leaves it.
@@ -475,13 +527,10 @@ void BerryPublishPage::buildUi()
     root->setContentsMargins(0, 8, 0, 8);
     root->setSpacing(10);
 
-    auto* intro = new QLabel(tr("Этот инстанс — твой личный. В сборку для игроков попадает только отдельная "
-                                 "папка публикации (PUBLISH_DIR в .env модуля разработчика), поэтому твои конфиги не уезжают "
-                                 "к другим. Моды с Modrinth и CurseForge игроки скачивают сами; локальные jar "
-                                 "дополнительно загружаются на сервер.\n"
-                                 "Список собран по папкам: галочка на папке отмечает все файлы в ней. "
-                                 "Галочки запоминаются в .publish-state.json модуля разработчика, перед каждой публикацией "
-                                 "создаётся бекап инстанса."),
+    auto* intro = new QLabel(tr("«Сборка» сверху — это то, что ты правишь и публикуешь: живой пак (собирается из "
+                                 "твоего инстанса) или готовый снапшот сборки. В снапшот моды, ресурспаки, шейдеры и "
+                                 "конфиги ставятся напрямую кнопкой «Добавить в сборку», и игроки с сервером получают именно "
+                                 "его. Твой инстанс остаётся личным."),
                              this);
     intro->setWordWrap(true);
     intro->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
@@ -507,12 +556,12 @@ void BerryPublishPage::buildUi()
     connect(refresh, &QPushButton::clicked, this, &BerryPublishPage::refreshAll);
     contextRow->addWidget(refresh);
 
-    auto* packFolder = new QPushButton(tr("Пак"), this);
+    auto* packFolder = new QPushButton(tr("Сборка"), this);
     packFolder->setFixedHeight(30);
-    packFolder->setToolTip(tr("Открыть папку packwiz"));
+    packFolder->setToolTip(tr("Открыть папку выбранной сборки: живой пак или снапшот"));
     connect(packFolder, &QPushButton::clicked, this, [this] {
-        if (!m_packRoot.isEmpty())
-            openPath(m_packRoot);
+        if (!buildRoot().isEmpty())
+            openPath(buildRoot());
     });
     contextRow->addWidget(packFolder);
 
@@ -525,6 +574,39 @@ void BerryPublishPage::buildUi()
     });
     contextRow->addWidget(instanceFolder);
     root->addLayout(contextRow);
+
+    // What is being edited: the live pack or one frozen build snapshot. A
+    // snapshot is a complete build of its own, so installing a mod here means
+    // "put it into this build", and publishing sends exactly that state.
+    auto* buildRow = new QHBoxLayout();
+    buildRow->setSpacing(8);
+    buildRow->addWidget(new QLabel(tr("Сборка:"), this));
+    m_buildPick = new QComboBox(this);
+    m_buildPick->setMinimumWidth(340);
+    m_buildPick->setToolTip(tr("Что редактируется и что публикуется: живой пак или один из снапшотов"));
+    buildRow->addWidget(m_buildPick, 1);
+    m_addToBuild = new QPushButton(tr("Добавить в сборку…"), this);
+    m_addToBuild->setFixedHeight(30);
+    m_addToBuild->setToolTip(tr("Скачать мод, ресурспак или шейдеры прямо в выбранную сборку"));
+    connect(m_addToBuild, &QPushButton::clicked, this, &BerryPublishPage::addToBuild);
+    buildRow->addWidget(m_addToBuild);
+    root->addLayout(buildRow);
+
+    m_buildNote = new QLabel(this);
+    m_buildNote->setWordWrap(true);
+    m_buildNote->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
+    root->addWidget(m_buildNote);
+
+    connect(m_buildPick, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+        if (m_buildsLoading || !m_buildPick)
+            return;
+        const QString name = m_buildPick->currentData().toString();
+        if (name != m_build)
+            selectBuild(name);
+        else
+            updateBuildBar();
+    });
+    refreshBuilds();
 
     m_tabs = new QTabWidget(this);
     m_tabs->setDocumentMode(true);
@@ -574,7 +656,7 @@ void BerryPublishPage::buildUi()
 
     auto* console = new QPushButton(tr("Консоль"), this);
     console->setFixedHeight(34);
-    console->setToolTip(tr("Команды packwiz в папке сборки: скачать мод, обновить пак (Ctrl+`)"));
+    console->setToolTip(tr("Команды packwiz в папке выбранной сборки: скачать мод, обновить пак (Ctrl+`)"));
     connect(console, &QPushButton::clicked, this, &BerryPublishPage::showConsole);
     footer->addWidget(console);
     footer->addStretch(1);
@@ -781,6 +863,11 @@ QWidget* BerryPublishPage::buildFilesPage()
             menu.addAction(tr("Открыть папку файла"));
             menu.addAction(tr("Скопировать путь"));
         }
+        // Only a snapshot is edited in place; the live pack is rebuilt from the
+        // instance, so removing a file there would be undone by the next push.
+        QAction* removeFile = nullptr;
+        if (known && !m_build.isEmpty() && !m_publishing)
+            removeFile = menu.addAction(tr("Убрать из снапшота"));
         if (menu.isEmpty())
             return;
         QAction* chosen = menu.exec(m_tree->viewport()->mapToGlobal(point));
@@ -789,6 +876,10 @@ QWidget* BerryPublishPage::buildFilesPage()
         if (chosen == toggle && row) {
             m_tree->setCurrentItem(row);
             toggleCurrentRow();
+            return;
+        }
+        if (chosen == removeFile && known) {
+            removeFromBuild(index);
             return;
         }
         if (!known)
@@ -801,7 +892,7 @@ QWidget* BerryPublishPage::buildFilesPage()
         }
         // The pack holds what players get; the instance holds the author's own
         // copy. Open whichever of the two actually has the file.
-        const QString inPack = QDir(m_packRoot).filePath(item.relPath);
+        const QString inPack = QDir(buildRoot()).filePath(item.relPath);
         const QString inInstance = QDir(m_gameRoot).filePath(item.relPath);
         const QString filePath = QFileInfo::exists(inPack) ? inPack : inInstance;
         if (!QFileInfo::exists(filePath)) {
@@ -992,7 +1083,8 @@ void BerryPublishPage::loadClients()
     if (!m_clientMods || !m_clientOptions)
         return;
 
-    const QString path = m_packRoot.isEmpty() ? QString() : QDir(m_packRoot).filePath(QStringLiteral("berry-clients.json"));
+    const QString path = buildRoot().isEmpty() ? QString()
+                                               : QDir(buildRoot()).filePath(QStringLiteral("berry-clients.json"));
     const QJsonObject root = readJsonObject(path);
 
     m_clientMods->clear();
@@ -1034,7 +1126,7 @@ void BerryPublishPage::loadClients()
                 known.insert(slug(prefix));
 
         QStringList jars;
-        const QDir modsDir(QDir(m_packRoot).filePath(QStringLiteral("mods")));
+        const QDir modsDir(QDir(buildRoot()).filePath(QStringLiteral("mods")));
         for (const QString& name : modsDir.entryList({ QStringLiteral("*.jar") }, QDir::Files, QDir::Name))
             jars.append(name);
         for (const QString& name : modsDir.entryList({ QStringLiteral("*.pw.toml") }, QDir::Files, QDir::Name)) {
@@ -1069,14 +1161,15 @@ void BerryPublishPage::saveClients()
 {
     if (!m_clientMods || !m_clientOptions)
         return;
-    const QString packToml = m_packRoot.isEmpty() ? QString() : QDir(m_packRoot).filePath(QStringLiteral("pack.toml"));
+    const QString packToml = buildRoot().isEmpty() ? QString()
+                                                  : QDir(buildRoot()).filePath(QStringLiteral("pack.toml"));
     if (!QFileInfo::exists(packToml)) {
         if (m_clientStatus)
             m_clientStatus->setText(tr("Пак не найден — проверь PACKWIZ_DIR в .env модуля разработчика"));
         return;
     }
 
-    const QString path = QDir(m_packRoot).filePath(QStringLiteral("berry-clients.json"));
+    const QString path = QDir(buildRoot()).filePath(QStringLiteral("berry-clients.json"));
     const QJsonObject previous = readJsonObject(path);
 
     // Keep what the author cannot edit here (download url, hash, file name), so
@@ -1570,6 +1663,10 @@ void BerryPublishPage::pushSide(const QString& side)
     }
     if (m_publishing)
         return;
+    if (!m_build.isEmpty()) {
+        pushSnapshot(m_build, side);
+        return;
+    }
     if (m_packRoot.isEmpty() || !QFileInfo::exists(QDir(m_packRoot).filePath(QStringLiteral("pack.toml")))) {
         setStatus(tr("Пак не найден: проверь PACKWIZ_DIR в .env модуля разработчика."), theme::Err);
         return;
@@ -1626,11 +1723,15 @@ void BerryPublishPage::scanMods()
     QSet<QString> packJars;
     QSet<QString> packMetaJars;
 
+    // Read from the build the author is editing: the live pack, or the snapshot
+    // whose mods he is adding right now.
+    const QString packRoot = buildRoot();
     // A missing pack still lets the author see the instance's own jars: that is
     // how a new pack is started, and an empty list looked like a broken page.
-    const bool hasPack = !m_packRoot.isEmpty() && QFileInfo::exists(QDir(m_packRoot).filePath(QStringLiteral("pack.toml")));
+    const bool hasPack =
+        !packRoot.isEmpty() && QFileInfo::exists(QDir(packRoot).filePath(QStringLiteral("pack.toml")));
     if (hasPack) {
-        const QDir packMods(QDir(m_packRoot).filePath(QStringLiteral("mods")));
+        const QDir packMods(QDir(packRoot).filePath(QStringLiteral("mods")));
 
         const QStringList metafiles = packMods.entryList({ QStringLiteral("*.pw.toml") }, QDir::Files, QDir::Name);
         for (const QString& meta : metafiles) {
@@ -1729,8 +1830,11 @@ void BerryPublishPage::scanMods()
 void BerryPublishPage::scanResources()
 {
     const QDir game(m_gameRoot);
-    const bool hasPublishDir = !m_publishRoot.isEmpty() && QFileInfo::exists(m_publishRoot);
-    const QDir published(m_publishRoot);
+    // A snapshot is edited on its own: the "already in the build" side is the
+    // snapshot's build folder, not the publish folder of the live build.
+    const QString sourceRoot = m_build.isEmpty() ? m_publishRoot : buildRoot();
+    const bool hasPublishDir = !sourceRoot.isEmpty() && QFileInfo::exists(sourceRoot);
+    const QDir published(sourceRoot);
 
     auto scanFolder = [&](const QString& folder, Category category) {
         auto add = [&](const QDir& base, bool personal) {
@@ -1773,8 +1877,9 @@ void BerryPublishPage::scanResources()
 void BerryPublishPage::scanConfigs()
 {
     const QDir game(m_gameRoot);
-    const QDir published(m_publishRoot);
-    const bool hasPublishDir = !m_publishRoot.isEmpty() && published.exists();
+    const QString sourceRoot = m_build.isEmpty() ? m_publishRoot : buildRoot();
+    const QDir published(sourceRoot);
+    const bool hasPublishDir = !sourceRoot.isEmpty() && published.exists();
 
     // Two sources, never mixed: the published folder is what players get, and
     // the author's own instance is his private copy of the same configs. Only
@@ -1827,8 +1932,9 @@ void BerryPublishPage::scanConfigs()
 void BerryPublishPage::scanEmotes()
 {
     const QDir game(m_gameRoot);
-    const bool hasPublishDir = !m_publishRoot.isEmpty() && QFileInfo::exists(m_publishRoot);
-    const QDir published(m_publishRoot);
+    const QString sourceRoot = m_build.isEmpty() ? m_publishRoot : buildRoot();
+    const bool hasPublishDir = !sourceRoot.isEmpty() && QFileInfo::exists(sourceRoot);
+    const QDir published(sourceRoot);
 
     auto scan = [&](const QDir& base, bool personal) {
         const QDir dir(base.filePath(QStringLiteral("emotes")));
@@ -2169,10 +2275,14 @@ void BerryPublishPage::refreshSummary()
     }
 
     const bool blocked = removedMods > 0 && !m_confirm->isChecked();
-    m_publish->setEnabled(selected > 0 && !blocked && !m_publishing && !m_devToolsDir.isEmpty());
-    m_publish->setText(tr("Опубликовать (%1)").arg(selected));
-    m_publish->setToolTip(tr("push.ps1 модуля разработчика: обновит пак, архивы новой установки и сервер"
-                             " (Ctrl+Enter)"));
+    // A snapshot goes out as it stands, so its file ticks are not what is
+    // published and an empty tick list must not disable the button.
+    const bool snapshot = !m_build.isEmpty();
+    m_publish->setEnabled((snapshot || selected > 0) && !blocked && !m_publishing && !m_devToolsDir.isEmpty());
+    m_publish->setText(snapshot ? tr("Опубликовать снапшот") : tr("Опубликовать (%1)").arg(selected));
+    m_publish->setToolTip(snapshot ? tr("Отправит этот снапшот игрокам и на сервер — он станет текущей сборкой")
+                                   : tr("push.ps1 модуля разработчика: обновит пак, архивы новой установки и сервер"
+                                        " (Ctrl+Enter)"));
 }
 
 bool BerryPublishPage::anyModSelected() const
@@ -2704,10 +2814,10 @@ void BerryPublishPage::openSnapshots()
     layout->setSpacing(8);
 
     auto* hint = new QLabel(tr("Снапшот — это сама сборка, которая уходит игрокам: моды, конфиги, ресурспаки, "
-                               "шейдеры, эмоции и оба архива установки, плюс jar-ы для сервера. Копия хранится "
-                               "отдельно от пака, поэтому её можно отправить снова и по сторонам отдельно: "
-                               "«Опубликовать клиент» обновляет пак и архивы у всех игроков, «Опубликовать сервер» "
-                               "заливает jar-ы на сервер по SFTP из .env."),
+                               "шейдеры, эмоции и оба архива установки, плюс jar-ы для сервера. «Работать с этим» "
+                               "переносит редактор в снапшот: моды и паки ставятся прямо в него. «Опубликовать клиент» "
+                               "обновляет пак и архивы у всех игроков, «Опубликовать сервер» заливает jar-ы по SFTP "
+                               "из .env."),
                             &dialog);
     hint->setWordWrap(true);
     layout->addWidget(hint);
@@ -2738,12 +2848,18 @@ void BerryPublishPage::openSnapshots()
     auto* close = new QPushButton(tr("Закрыть"), &dialog);
     auto* pushClient = new QPushButton(tr("Опубликовать клиент"), &dialog);
     auto* pushServer = new QPushButton(tr("Опубликовать сервер"), &dialog);
+    auto* work = new QPushButton(tr("Работать с этим"), &dialog);
+    auto* setActive = new QPushButton(tr("Сделать активной"), &dialog);
+    work->setToolTip(tr("Открыть этот снапшот в редакторе: моды и паки ставятся прямо в него"));
+    setActive->setToolTip(tr("Отметить снапшот как сборку, которая сейчас у игроков"));
     pushClient->setObjectName(QStringLiteral("primary"));
     buttons->addWidget(create);
+    buttons->addWidget(work);
     buttons->addWidget(copy);
     buttons->addWidget(openFolder);
     buttons->addStretch(1);
     buttons->addWidget(remove);
+    buttons->addWidget(setActive);
     buttons->addWidget(pushClient);
     buttons->addWidget(pushServer);
     buttons->addWidget(close);
@@ -2753,14 +2869,21 @@ void BerryPublishPage::openSnapshots()
     auto fill = [&] {
         list->clear();
         const QVector<BackupEntry> entries = readBackups(dir);
+        const QString active = activeSnapshot();
         for (const BackupEntry& entry : entries) {
             const QJsonObject pushed = entry.meta.value(QStringLiteral("pushed")).toObject();
             const QJsonObject client = pushed.value(QStringLiteral("client")).toObject();
             const QJsonObject server = pushed.value(QStringLiteral("server")).toObject();
             const bool dirty = entry.meta.value(QStringLiteral("dirty")).toBool();
+            const bool isActive = entry.name == active;
 
             auto* row = new QTreeWidgetItem(list);
-            row->setText(0, entry.meta.value(QStringLiteral("time")).toString(entry.name));
+            QString when = entry.meta.value(QStringLiteral("time")).toString(entry.name);
+            if (isActive)
+                when += tr(" · у игроков");
+            row->setText(0, when);
+            if (isActive)
+                row->setForeground(0, theme::Ok);
             row->setText(1, entry.meta.value(QStringLiteral("version")).toString());
             row->setText(2, entry.meta.value(QStringLiteral("commit")).toString());
             row->setText(3, client.isEmpty() ? tr("не отправлен")
@@ -2790,7 +2913,7 @@ void BerryPublishPage::openSnapshots()
         }
         const bool has = list->topLevelItemCount() > 0;
         empty->setVisible(!has);
-        for (QPushButton* button : { copy, remove, pushClient, pushServer })
+        for (QPushButton* button : { copy, remove, pushClient, pushServer, work, setActive })
             button->setEnabled(has);
         if (has)
             list->setCurrentItem(list->topLevelItem(0));
@@ -2844,6 +2967,31 @@ void BerryPublishPage::openSnapshots()
         dialog.accept();
         pushSnapshot(row->data(0, Qt::UserRole).toString(), QStringLiteral("server"));
     });
+    connect(setActive, &QPushButton::clicked, &dialog, [this, list, &dialog] {
+        QTreeWidgetItem* row = list->currentItem();
+        if (!row)
+            return;
+        const QString name = row->data(0, Qt::UserRole).toString();
+        dialog.accept();
+        setActiveSnapshot(name);
+    });
+    connect(work, &QPushButton::clicked, &dialog, [this, list, &dialog] {
+        QTreeWidgetItem* row = list->currentItem();
+        if (!row)
+            return;
+        const QString name = row->data(0, Qt::UserRole).toString();
+        dialog.accept();
+        // The picker has to show the same build the page now edits.
+        if (m_buildPick) {
+            const int index = m_buildPick->findData(name);
+            if (index >= 0) {
+                m_buildsLoading = true;
+                m_buildPick->setCurrentIndex(index);
+                m_buildsLoading = false;
+            }
+        }
+        selectBuild(name);
+    });
 
     fill();
     dialog.exec();
@@ -2862,28 +3010,44 @@ void BerryPublishPage::pushSnapshot(const QString& name, const QString& side)
 {
     if (m_publishing || m_devToolsDir.isEmpty())
         return;
+    // The module's self-test proves the menu item reached its handler; the
+    // confirmation box and the script are not part of that run, and a modal
+    // box here would hang it.
+    if (m_selfTestMode)
+        return;
     if (m_instance && m_instance->isRunning()) {
         setStatus(tr("Закрой Minecraft: публикация снапшота меняет файлы сборки."), theme::Warn);
         return;
     }
-    const bool client = side == QLatin1String("client");
-    const QString question = client
-        ? tr("Снапшот «%1» станет текущей сборкой: пак, архивы установки и коммит. "
-             "Все игроки получат его при следующем запуске. Продолжить?")
-        : tr("Jar-ы снапшота «%1» будут залиты на сервер по SFTP. Пак и игроки не изменятся. "
-             "Продолжить?");
-    const auto answer = QMessageBox::question(this, client ? tr("Опубликовать клиент") : tr("Опубликовать сервер"),
-                                              question.arg(name), QMessageBox::Yes | QMessageBox::No,
+    const bool both = side == QLatin1String("both");
+    const bool client = side == QLatin1String("client") || both;
+    QString question;
+    if (both)
+        question = tr("Снапшот «%1» станет текущей сборкой (пак, архивы, коммит), а его jar-ы будут "
+                       "залиты на сервер. Игроки получат его при следующем запуске. Продолжить?");
+    else if (client)
+        question = tr("Снапшот «%1» станет текущей сборкой: пак, архивы установки и коммит. "
+                       "Все игроки получат его при следующем запуске. Продолжить?");
+    else
+        question = tr("Jar-ы снапшота «%1» будут залиты на сервер по SFTP. Пак и игроки не изменятся. "
+                       "Продолжить?");
+    const QString title = both ? tr("Опубликовать сборку")
+                               : client ? tr("Опубликовать клиент") : tr("Опубликовать сервер");
+    const auto answer = QMessageBox::question(this, title, question.arg(name), QMessageBox::Yes | QMessageBox::No,
                                               QMessageBox::No);
     if (answer != QMessageBox::Yes)
         return;
 
-    runScript({ QStringLiteral("-PushSnapshot"), name, QStringLiteral("-Side"), side },
-              client ? tr("Отправляю снапшот %1 игрокам…").arg(name)
-                     : tr("Заливаю jar-ы снапшота %1 на сервер…").arg(name),
-              client ? tr("Готово: игроки получат сборку при следующем запуске.")
-                     : tr("Готово: сервер получил jar-ы снапшота."),
-              tr("Отправка остановилась с кодом %1 — смотри лог ниже."), client);
+    QString start = client ? tr("Отправляю снапшот %1 игрокам…").arg(name)
+                           : tr("Заливаю jar-ы снапшота %1 на сервер…").arg(name);
+    if (both)
+        start = tr("Публикую снапшот %1: игроки и сервер…").arg(name);
+    QString success = client ? tr("Готово: игроки получат сборку при следующем запуске.")
+                             : tr("Готово: сервер получил jar-ы снапшота.");
+    if (both)
+        success = tr("Готово: игроки получат снапшот при следующем запуске, jar-ы на сервере.");
+    runScript({ QStringLiteral("-PushSnapshot"), name, QStringLiteral("-Side"), side }, start, success,
+              tr("Отправка остановилась с кодом %1 — смотри лог ниже."), true);
 }
 
 void BerryPublishPage::copySnapshot(const QString& name)
@@ -2893,6 +3057,653 @@ void BerryPublishPage::copySnapshot(const QString& name)
     runScript({ QStringLiteral("-CopySnapshot"), name }, tr("Копирую снапшот %1…").arg(name),
               tr("Копия готова — она в «Снапшотах» с текущим временем."),
               tr("Копирование остановилось с кодом %1 — смотри лог ниже."), false);
+}
+
+void BerryPublishPage::setActiveSnapshot(const QString& name)
+{
+    if (m_publishing || m_devToolsDir.isEmpty() || name.isEmpty())
+        return;
+    runScript({ QStringLiteral("-SetActive"), name }, tr("Отмечаю сборку %1 как ту, что у игроков…").arg(name),
+              tr("Готово: этот снапшот считается опубликованной сборкой."),
+              tr("Не удалось отметить сборку: код %1 — смотри лог ниже."), false);
+}
+
+QString BerryPublishPage::activeSnapshot() const
+{
+    const QString root = snapshotsDir();
+    if (root.isEmpty())
+        return QString();
+    const QJsonObject payload = readJsonObject(QDir(root).filePath(QStringLiteral("active.json")));
+    const QString name = payload.value(QStringLiteral("name")).toString();
+    if (name.isEmpty() || !QFileInfo::exists(QDir(root).filePath(name + QStringLiteral("/manifest.json"))))
+        return QString();
+    return name;
+}
+
+QString BerryPublishPage::buildRoot() const
+{
+    if (m_build.isEmpty() || m_devToolsDir.isEmpty())
+        return m_packRoot;
+    const QString root = QDir(snapshotsDir()).filePath(m_build + QStringLiteral("/build"));
+    if (!QFileInfo::exists(QDir(root).filePath(QStringLiteral("pack.toml"))))
+        return m_packRoot;
+    return root;
+}
+
+void BerryPublishPage::refreshBuilds()
+{
+    if (!m_buildPick)
+        return;
+    m_buildsLoading = true;
+    m_buildPick->clear();
+    m_buildPick->addItem(tr("Текущий пак (живая сборка)"), QString());
+    const QString active = activeSnapshot();
+    const QDir dir(snapshotsDir());
+    const QStringList names = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed);
+    for (const QString& name : names) {
+        const QJsonObject meta = readJsonObject(dir.filePath(name + QStringLiteral("/manifest.json")));
+        if (meta.value(QStringLiteral("kind")).toString() != QLatin1String("build"))
+            continue;
+        QString label = meta.value(QStringLiteral("time")).toString(name);
+        const QString version = meta.value(QStringLiteral("version")).toString();
+        if (!version.isEmpty())
+            label += tr(" · пак %1").arg(version);
+        if (name == active)
+            label += tr(" · у игроков");
+        m_buildPick->addItem(label, name);
+    }
+    int index = m_buildPick->findData(m_build);
+    if (index < 0) {
+        // The selected snapshot was deleted outside the editor: fall back to the
+        // live pack instead of editing a folder that no longer exists.
+        m_build.clear();
+        index = 0;
+    }
+    m_buildPick->setCurrentIndex(index);
+    m_buildsLoading = false;
+    updateBuildBar();
+}
+
+void BerryPublishPage::selectBuild(const QString& name)
+{
+    if (m_publishing) {
+        // The picker is disabled while a script runs, but a queued signal must
+        // not switch the build under it either.
+        if (m_buildPick) {
+            m_buildsLoading = true;
+            m_buildPick->setCurrentIndex(qMax(0, m_buildPick->findData(m_build)));
+            m_buildsLoading = false;
+        }
+        return;
+    }
+    m_build = name;
+    saveState();
+    scan();
+    populate();
+    buildPreview();
+    loadClients();
+    updateBuildBar();
+}
+
+void BerryPublishPage::updateBuildBar()
+{
+    const QString root = buildRoot();
+    const bool snapshot = !m_build.isEmpty();
+    if (m_context) {
+        m_context->setText(root.isEmpty() ? tr("Сборка не найдена — проверь PACKWIZ_DIR в .env модуля разработчика")
+                                          : snapshot ? tr("Снапшот: %1").arg(QDir::toNativeSeparators(root))
+                                                     : tr("Пак: %1").arg(QDir::toNativeSeparators(root)));
+    }
+    if (m_buildNote) {
+        m_buildNote->setText(snapshot
+                                 ? tr("Правишь готовую сборку: всё, что добавишь или уберёшь здесь, при "
+                                      "публикации уйдёт игрокам и на сервер. «Опубликовать» отправляет этот "
+                                      "снапшот целиком.")
+                                 : tr("Правишь живой пак: список сравнивает инстанс с паком, а «Опубликовать» "
+                                      "собирает сборку из инстанса. Выбери снапшот, чтобы работать с уже "
+                                      "выпущенной сборкой."));
+    }
+    if (m_addToBuild)
+        m_addToBuild->setEnabled(!m_publishing && !root.isEmpty());
+}
+
+void BerryPublishPage::appendInstallLog(const QByteArray& output)
+{
+    appendLog(QString::fromLocal8Bit(output));
+}
+
+bool BerryPublishPage::addFileToBuild(const QString& path, const QString& folder, QString* error)
+{
+    const QString root = buildRoot();
+    const QFileInfo source(path);
+    const auto refuse = [this, error](const QString& message) {
+        if (error)
+            *error = message;
+        setStatus(message, theme::Err);
+        return false;
+    };
+    if (root.isEmpty() || !source.isFile())
+        return refuse(tr("Файл не найден: %1").arg(QDir::toNativeSeparators(path)));
+    const QDir dir(QDir(root).filePath(folderForKind(folder)));
+    if (!QDir().mkpath(dir.absolutePath()))
+        return refuse(tr("Не удалось создать папку %1").arg(QDir::toNativeSeparators(dir.absolutePath())));
+    const QString target = dir.filePath(source.fileName());
+    if (QFileInfo(target).absoluteFilePath() == source.absoluteFilePath())
+        return refuse(tr("Этот файл уже в сборке."));
+    if (QFileInfo::exists(target)) {
+        const auto answer = QMessageBox::question(
+            this, tr("Заменить файл в сборке"),
+            tr("В сборке уже есть «%1». Заменить его этим файлом?").arg(source.fileName()), QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No);
+        if (answer != QMessageBox::Yes) {
+            if (error)
+                *error = tr("замена отменена");
+            return false;
+        }
+        // A snapshot holds hard links to the pack: removing the name first is
+        // what keeps the pack's copy untouched when the replacement is written.
+        if (!QFile::remove(target))
+            return refuse(tr("Не удалось заменить %1: файл занят.").arg(QDir::toNativeSeparators(target)));
+    }
+    if (!QFile::copy(path, target))
+        return refuse(tr("Не удалось скопировать %1 в сборку.").arg(source.fileName()));
+    scan();
+    populate();
+    buildPreview();
+    loadClients();
+    setStatus(tr("В сборке: %1 (%2)")
+                  .arg(source.fileName(), m_build.isEmpty() ? tr("живой пак") : tr("снапшот %1").arg(m_build)),
+              theme::Ok);
+    return true;
+}
+
+void BerryPublishPage::downloadIntoBuild(const QString& url, const QString& folder,
+                                         std::function<void(bool, const QString&)> done)
+{
+    const auto finish = [done](bool ok, const QString& message) {
+        if (done)
+            done(ok, message);
+    };
+    const QString root = buildRoot();
+    if (root.isEmpty() || url.isEmpty() || m_publishing) {
+        finish(false, tr("скачивать некуда: сборка не найдена или идёт публикация"));
+        return;
+    }
+    const QUrl target(url);
+    if (!target.isValid() || target.scheme() != QLatin1String("https")) {
+        setStatus(tr("Нужна прямая ссылка https:// на файл."), theme::Err);
+        finish(false, tr("нужна прямая ссылка https:// на файл"));
+        return;
+    }
+    QString name = QFileInfo(target.path()).fileName();
+    if (name.isEmpty())
+        name = QStringLiteral("download");
+    if (!name.contains(QLatin1Char('.')))
+        name += folder == QLatin1String("mods") ? QStringLiteral(".jar") : QStringLiteral(".zip");
+
+    if (!m_net)
+        m_net = new QNetworkAccessManager(this);
+    QNetworkRequest request(target);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    QNetworkReply* reply = m_net->get(request);
+
+    m_log->clear();
+    m_log->show();
+    appendLog(tr("Скачивание: %1\n"
+                 "Куда: %2\n")
+                  .arg(url, QDir::toNativeSeparators(QDir(root).filePath(folder))));
+    setStatus(tr("Скачиваю %1…").arg(name), theme::Muted);
+
+    connect(reply, &QNetworkReply::finished, this, [this, reply, root, folder, name, finish] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            appendLog(reply->errorString() + QLatin1Char('\n'));
+            setStatus(tr("Не удалось скачать: %1").arg(reply->errorString()), theme::Err);
+            finish(false, reply->errorString());
+            return;
+        }
+        const QByteArray payload = reply->readAll();
+        if (payload.isEmpty()) {
+            setStatus(tr("Сервер отдал пустой файл — проверь ссылку."), theme::Err);
+            finish(false, tr("сервер отдал пустой файл"));
+            return;
+        }
+        const QDir dir(QDir(root).filePath(folderForKind(folder)));
+        QDir().mkpath(dir.absolutePath());
+        const QString path = dir.filePath(name);
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(payload) != payload.size() || !file.commit()) {
+            setStatus(tr("Не удалось сохранить %1").arg(QDir::toNativeSeparators(path)), theme::Err);
+            finish(false, tr("не удалось сохранить %1").arg(QDir::toNativeSeparators(path)));
+            return;
+        }
+        appendLog(tr("Готово: %1\n").arg(QDir::toNativeSeparators(path)));
+        scan();
+        populate();
+        buildPreview();
+        loadClients();
+        setStatus(tr("В сборке: %1").arg(name), theme::Ok);
+        finish(true, path);
+    });
+}
+
+void BerryPublishPage::installFromModrinth(const QString& slug, std::function<void(bool, const QString&)> done)
+{
+    const auto finish = [done](bool ok, const QString& message) {
+        if (done)
+            done(ok, message);
+    };
+    const QString root = buildRoot();
+    if (root.isEmpty() || m_publishing) {
+        finish(false, tr("ставить некуда: сборка не найдена или идёт публикация"));
+        return;
+    }
+    if (m_install) {
+        setStatus(tr("Установка уже идёт — дождись окончания."), theme::Warn);
+        finish(false, tr("установка уже идёт"));
+        return;
+    }
+    const QString packwiz = findPackwizBinary(m_devToolsDir);
+    if (packwiz.isEmpty()) {
+        setStatus(tr("packwiz не найден: укажи PACKWIZ_EXE в .env модуля разработчика или добавь его в PATH."),
+                  theme::Err);
+        finish(false, tr("packwiz не найден"));
+        return;
+    }
+    if (!QFileInfo::exists(QDir(root).filePath(QStringLiteral("pack.toml")))) {
+        setStatus(tr("Папка сборки не похожа на пак — ставить мод некуда."), theme::Err);
+        finish(false, tr("папка сборки не похожа на пак"));
+        return;
+    }
+    // A snapshot holds the build's files but packwiz needs an index to work on
+    // it, and `refresh` cannot create one from nothing. Older snapshots have no
+    // index.toml at all, so it is seeded once from the live pack; packwiz then
+    // owns it like in any other pack folder.
+    const QString buildIndex = QDir(root).filePath(QStringLiteral("index.toml"));
+    if (!QFileInfo::exists(buildIndex)) {
+        const QString packIndex = QDir(m_packRoot).filePath(QStringLiteral("index.toml"));
+        if (!QFileInfo::exists(packIndex) || !QFile::copy(packIndex, buildIndex)) {
+            setStatus(tr("В снапшоте нет index.toml, и взять его из пака не удалось: установка с Modrinth "
+                         "невозможна."),
+                      theme::Err);
+            finish(false, tr("нет index.toml и не удалось скопировать его из пака"));
+            return;
+        }
+        appendInstallLog(tr("index.toml скопирован из пака\n").toUtf8());
+    }
+
+    // Which project is it, and is it already in this build? The project id is
+    // what the mod's metafile stores, so the check needs no filename guessing
+    // and a second install cannot leave two metafiles for one mod.
+    QString projectId = slug;
+    {
+        // curl, not QNetworkAccessManager: on this stack the API host stalls the
+        // Qt HTTP layer for minutes while the CDN downloads fine, and an
+        // install button must not freeze the window. -m bounds the wait.
+        QProcess api;
+        api.start(QStringLiteral("curl"), { QStringLiteral("-sS"), QStringLiteral("-m"), QStringLiteral("20"),
+                                            QStringLiteral("-H"), QStringLiteral("User-Agent: BerryTrip-devtools"),
+                                            QStringLiteral("https://api.modrinth.com/v2/project/") + slug });
+        if (api.waitForFinished(22000) && api.exitCode() == 0) {
+            const QJsonObject project = QJsonDocument::fromJson(api.readAllStandardOutput()).object();
+            if (!project.value(QStringLiteral("id")).toString().isEmpty())
+                projectId = project.value(QStringLiteral("id")).toString();
+        } else {
+            appendInstallLog(tr("Modrinth API: %1\n")
+                                 .arg(QString::fromLocal8Bit(api.readAllStandardError()))
+                                 .toUtf8());
+        }
+    }
+    const QDir metaDir(QDir(root).filePath(QStringLiteral("mods")));
+    const QString marker = QStringLiteral("mod-id = \"%1\"").arg(projectId);
+    for (const QString& meta : metaDir.entryList({ QStringLiteral("*.pw.toml") }, QDir::Files, QDir::Name)) {
+        QFile file(metaDir.filePath(meta));
+        if (!file.open(QIODevice::ReadOnly))
+            continue;
+        if (!QString::fromUtf8(file.readAll()).contains(marker))
+            continue;
+        setStatus(tr("Этот мод уже в сборке: %1").arg(meta), theme::Warn);
+        finish(false, tr("мод уже в сборке: %1").arg(meta));
+        return;
+    }
+
+    m_log->clear();
+    m_log->show();
+    appendInstallLog(tr("Modrinth: %1\nКуда: %2\n")
+                         .arg(slug, QDir::toNativeSeparators(root))
+                         .toUtf8());
+    setStatus(tr("Ставлю «%1» с Modrinth…").arg(slug), theme::Muted);
+
+    auto* process = new QProcess(this);
+    m_install = process;
+    process->setWorkingDirectory(root);
+    process->setProcessChannelMode(QProcess::MergedChannels);
+
+    connect(process, &QProcess::readyReadStandardOutput, this,
+            [this, process] { appendInstallLog(process->readAllStandardOutput()); });
+
+    // A snapshot's folder has no index.toml until packwiz writes one, and
+    // "add" refuses to work on a pack without it. Phase 1 refreshes, 2 adds.
+    const bool needRefresh = !QFileInfo::exists(QDir(root).filePath(QStringLiteral("index.toml")));
+    process->setProperty("phase", needRefresh ? 1 : 2);
+
+    auto startPhase = [process, packwiz, slug](int phase) {
+        if (phase == 1)
+            process->start(packwiz, { QStringLiteral("refresh") });
+        else
+            process->start(packwiz, { QStringLiteral("modrinth"), QStringLiteral("add"), slug,
+                                      QStringLiteral("-y") });
+    };
+
+    connect(process, &QProcess::errorOccurred, this, [this, process, finish](QProcess::ProcessError error) {
+        appendInstallLog(process->errorString().toUtf8() + '\n');
+        if (error != QProcess::FailedToStart)
+            return;
+        m_install = nullptr;
+        process->deleteLater();
+        setStatus(tr("Не удалось запустить packwiz: %1").arg(process->errorString()), theme::Err);
+        finish(false, process->errorString());
+    });
+
+    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, process, startPhase, finish](int code, QProcess::ExitStatus) {
+                const int phase = process->property("phase").toInt();
+                if (code != 0) {
+                    m_install = nullptr;
+                    process->deleteLater();
+                    setStatus(tr("packwiz остановился с кодом %1 — смотри лог ниже.").arg(code), theme::Err);
+                    finish(false, tr("packwiz остановился с кодом %1").arg(code));
+                    return;
+                }
+                if (phase == 1) {
+                    process->setProperty("phase", 2);
+                    startPhase(2);
+                    return;
+                }
+                m_install = nullptr;
+                process->deleteLater();
+                scan();
+                populate();
+                buildPreview();
+                loadClients();
+                setStatus(tr("Мод установлен в сборку. Опубликуй её, когда будешь готов."), theme::Ok);
+                finish(true, QString());
+            });
+
+    startPhase(needRefresh ? 1 : 2);
+}
+
+void BerryPublishPage::removeFromBuild(int index)
+{
+    if (index < 0 || index >= m_items.size())
+        return;
+    removeFromBuild(m_items[index].relPath, true);
+}
+
+bool BerryPublishPage::removeFromBuild(const QString& relPath, bool confirm)
+{
+    if (m_build.isEmpty() || m_publishing || relPath.isEmpty())
+        return false;
+    const QString root = buildRoot();
+    QStringList targets{ QDir(root).filePath(relPath) };
+    // A mod in the pack is a metafile plus the jar it points at: removing only
+    // the metafile would leave the jar behind and packwiz would still see it.
+    if (relPath.endsWith(QLatin1String(".pw.toml"))) {
+        QFile meta(targets.first());
+        if (meta.open(QIODevice::ReadOnly)) {
+            const QString jar = field(QString::fromUtf8(meta.readAll()), QStringLiteral("filename"));
+            if (!jar.isEmpty())
+                targets << QDir(root).filePath(QStringLiteral("mods/") + jar);
+        }
+    }
+    if (!QFileInfo::exists(targets.first())) {
+        setStatus(tr("Файла нет в снапшоте: %1").arg(relPath), theme::Warn);
+        return false;
+    }
+    if (confirm) {
+        const auto answer = QMessageBox::question(
+            this, tr("Убрать из сборки"),
+            tr("«%1» будет удалён из снапшота %2. Пак и игроки не изменятся, пока снапшот не опубликован.")
+                .arg(QFileInfo(relPath).fileName(), m_build),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes)
+            return false;
+    }
+    for (const QString& path : targets) {
+        if (QFileInfo::exists(path) && !QFile::remove(path)) {
+            setStatus(tr("Не удалось удалить %1: файл занят.").arg(QDir::toNativeSeparators(path)), theme::Err);
+            return false;
+        }
+    }
+    scan();
+    populate();
+    buildPreview();
+    loadClients();
+    setStatus(tr("Убрано из снапшота: %1").arg(QFileInfo(relPath).fileName()), theme::Muted);
+    return true;
+}
+
+QString BerryPublishPage::scriptLog() const
+{
+    return m_log ? m_log->toPlainText() : QString();
+}
+
+QString BerryPublishPage::reviewOperation(const QString& spec)
+{
+    const QStringList parts = spec.split(QLatin1Char('|'));
+    const QString action = parts.value(0);
+    const QString first = parts.value(1);
+    const QString second = parts.value(2);
+
+    if (action == QLatin1String("add-file")) {
+        QString error;
+        if (addFileToBuild(second, first, &error))
+            return QString();
+        return error.isEmpty() ? tr("файл не добавлен") : error;
+    }
+    if (action == QLatin1String("download") || action == QLatin1String("modrinth")) {
+        bool ok = false;
+        QString error;
+        QEventLoop loop;
+        const auto done = [&loop, &ok, &error](bool success, const QString& message) {
+            ok = success;
+            error = message;
+            loop.quit();
+        };
+        if (action == QLatin1String("download"))
+            downloadIntoBuild(second, first, done);
+        else
+            installFromModrinth(first, done);
+        // packwiz downloads a jar and a network reply may take a while; the
+        // guard keeps a hung host from turning the run into a hang.
+        QTimer guard;
+        guard.setSingleShot(true);
+        guard.setInterval(180000);
+        QObject::connect(&guard, &QTimer::timeout, &loop, &QEventLoop::quit);
+        guard.start();
+        loop.exec();
+        if (!ok)
+            return error.isEmpty() ? tr("операция не сообщила результат") : error;
+        return QString();
+    }
+    if (action == QLatin1String("remove")) {
+        if (removeFromBuild(first, false))
+            return QString();
+        return tr("файл не удалён");
+    }
+    if (action == QLatin1String("select")) {
+        if (m_buildPick) {
+            const int index = m_buildPick->findData(first);
+            if (index < 0)
+                return tr("снапшот не найден в списке: %1").arg(first);
+            m_buildsLoading = true;
+            m_buildPick->setCurrentIndex(index);
+            m_buildsLoading = false;
+        }
+        selectBuild(first);
+        return workingBuild() == first ? QString() : tr("сборка не переключилась");
+    }
+    if (action == QLatin1String("active") || action == QLatin1String("publish") ||
+        action == QLatin1String("copy") || action == QLatin1String("snapshot")) {
+        QStringList args;
+        if (action == QLatin1String("active"))
+            args = { QStringLiteral("-SetActive"), first };
+        else if (action == QLatin1String("publish"))
+            args = { QStringLiteral("-PushSnapshot"), first, QStringLiteral("-Side"),
+                     second.isEmpty() ? QStringLiteral("both") : second };
+        else if (action == QLatin1String("snapshot"))
+            args = { QStringLiteral("-SnapshotNow") };
+        else {
+            args = { QStringLiteral("-CopySnapshot"), first };
+            if (!second.isEmpty())
+                args << QStringLiteral("-CopySnapshotName") << second;
+        }
+        runScript(args, tr("Проверочный запуск: %1").arg(args.join(QLatin1Char(' '))),
+                  tr("Готово."), tr("Скрипт завершился с кодом %1."), false);
+        if (m_selfTestMode)
+            return QString();
+        while (m_publishing) {
+            QEventLoop loop;
+            QTimer::singleShot(250, &loop, &QEventLoop::quit);
+            loop.exec();
+        }
+        qInfo("review script %s exit=%d", qUtf8Printable(args.join(QLatin1Char(' '))), m_lastScriptExit);
+        if (m_lastScriptExit != 0)
+            return tr("скрипт завершился с кодом %1").arg(m_lastScriptExit);
+        return QString();
+    }
+    return tr("неизвестная операция: %1").arg(action);
+}
+
+void BerryPublishPage::addToBuild()
+{
+    record(QStringLiteral("add"));
+    if (m_selfTestMode || m_publishing)
+        return;
+
+    const QString root = buildRoot();
+    if (root.isEmpty() || !QFileInfo::exists(QDir(root).filePath(QStringLiteral("pack.toml")))) {
+        setStatus(tr("Сборка не найдена: проверь PACKWIZ_DIR в .env модуля разработчика."), theme::Err);
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Добавить в сборку"));
+    dialog.setMinimumWidth(720);
+    auto* layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(14, 14, 14, 12);
+    layout->setSpacing(8);
+
+    auto* title = new QLabel(m_build.isEmpty() ? tr("Куда: живой пак (PACKWIZ_DIR)")
+                                               : tr("Куда: снапшот %1").arg(m_build),
+                             &dialog);
+    title->setFont(theme::ui(14, QFont::DemiBold));
+    layout->addWidget(title);
+
+    auto* where = new QLabel(QDir::toNativeSeparators(root), &dialog);
+    where->setWordWrap(true);
+    where->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    where->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
+    layout->addWidget(where);
+
+    auto* kindRow = new QHBoxLayout();
+    kindRow->addWidget(new QLabel(tr("Что это:"), &dialog));
+    auto* kind = new QComboBox(&dialog);
+    kind->addItem(tr("Мод (mods)"), QStringLiteral("mods"));
+    kind->addItem(tr("Ресурспак (resourcepacks)"), QStringLiteral("resourcepacks"));
+    kind->addItem(tr("Шейдеры (shaderpacks)"), QStringLiteral("shaderpacks"));
+    kindRow->addWidget(kind, 1);
+    layout->addLayout(kindRow);
+
+    auto* fileRow = new QHBoxLayout();
+    auto* fileEdit = new QLineEdit(&dialog);
+    fileEdit->setPlaceholderText(tr("Путь к .jar или .zip на диске"));
+    auto* browse = new QPushButton(tr("Выбрать…"), &dialog);
+    auto* addFile = new QPushButton(tr("Добавить файл"), &dialog);
+    addFile->setObjectName(QStringLiteral("primary"));
+    fileRow->addWidget(fileEdit, 1);
+    fileRow->addWidget(browse);
+    fileRow->addWidget(addFile);
+    layout->addLayout(fileRow);
+
+    auto* urlRow = new QHBoxLayout();
+    auto* urlEdit = new QLineEdit(&dialog);
+    urlEdit->setPlaceholderText(tr("Прямая ссылка https://… на .jar или .zip"));
+    auto* download = new QPushButton(tr("Скачать"), &dialog);
+    urlRow->addWidget(urlEdit, 1);
+    urlRow->addWidget(download);
+    layout->addLayout(urlRow);
+
+    auto* modrinthRow = new QHBoxLayout();
+    auto* slugEdit = new QLineEdit(&dialog);
+    slugEdit->setPlaceholderText(tr("Modrinth: slug или ссылка на проект"));
+    auto* modrinth = new QPushButton(tr("Установить с Modrinth"), &dialog);
+    modrinthRow->addWidget(slugEdit, 1);
+    modrinthRow->addWidget(modrinth);
+    layout->addLayout(modrinthRow);
+
+    auto* hint = new QLabel(tr("Файл копируется в папку сборки, и при публикации его получают игроки. "
+                               "С Modrinth мод приходит вместе с метаданными packwiz, его можно потом обновлять "
+                               "кнопкой «Обновить моды» в консоли. Чтобы заменить уже существующий файл, "
+                               "достаточно выбрать файл с тем же именем."),
+                            &dialog);
+    hint->setWordWrap(true);
+    hint->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
+    layout->addWidget(hint);
+
+    auto* buttons = new QHBoxLayout();
+    buttons->addStretch(1);
+    auto* close = new QPushButton(tr("Закрыть"), &dialog);
+    buttons->addWidget(close);
+    layout->addLayout(buttons);
+
+    connect(close, &QPushButton::clicked, &dialog, &QDialog::reject);
+    connect(browse, &QPushButton::clicked, &dialog, [this, &dialog, fileEdit] {
+        const QString path = QFileDialog::getOpenFileName(&dialog, tr("Файл для сборки"), QString(),
+                                                          tr("Моды и паки (*.jar *.zip);;Все файлы (*.*)"));
+        if (!path.isEmpty())
+            fileEdit->setText(QDir::toNativeSeparators(path));
+    });
+    connect(addFile, &QPushButton::clicked, &dialog, [this, &dialog, fileEdit, kind] {
+        const QString path = QDir::fromNativeSeparators(fileEdit->text().trimmed());
+        if (path.isEmpty()) {
+            fileEdit->setFocus();
+            return;
+        }
+        if (addFileToBuild(path, kind->currentData().toString()))
+            dialog.accept();
+    });
+    connect(download, &QPushButton::clicked, &dialog, [this, &dialog, urlEdit, kind] {
+        const QString url = urlEdit->text().trimmed();
+        if (url.isEmpty()) {
+            urlEdit->setFocus();
+            return;
+        }
+        dialog.accept();
+        downloadIntoBuild(url, kind->currentData().toString());
+    });
+    connect(modrinth, &QPushButton::clicked, &dialog, [this, &dialog, slugEdit] {
+        QString slug = slugEdit->text().trimmed();
+        if (slug.isEmpty()) {
+            slugEdit->setFocus();
+            return;
+        }
+        // A pasted project link is fine too: the slug is its last path segment.
+        if (slug.contains(QLatin1Char('/'))) {
+            QStringList parts = slug.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+            if (!parts.isEmpty())
+                slug = parts.last();
+            const int cut = slug.indexOf(QLatin1Char('?'));
+            if (cut > 0)
+                slug = slug.left(cut);
+        }
+        if (slug.isEmpty())
+            return;
+        dialog.accept();
+        installFromModrinth(slug);
+    });
+
+    dialog.exec();
 }
 
 void BerryPublishPage::snapshotNow()
@@ -2935,6 +3746,13 @@ void BerryPublishPage::publish()
     }
     if (m_publishing)
         return;
+
+    // A snapshot is published as it stands: its files were edited in place, so
+    // nothing is collected from the instance and no selection is applied.
+    if (!m_build.isEmpty()) {
+        pushSnapshot(m_build, QStringLiteral("both"));
+        return;
+    }
 
     // push.py copies jars and configs out of the instance; doing that while the
     // game holds them open either fails half-way or publishes a mixed state.
@@ -3054,7 +3872,7 @@ void BerryPublishPage::showConsole()
         setStatus(tr("Модуль разработчика не установлен."), theme::Warn);
         return;
     }
-    DevConsole window(m_devToolsDir, m_packRoot, this);
+    DevConsole window(m_devToolsDir, buildRoot(), this);
     window.exec();
 }
 
@@ -3099,7 +3917,7 @@ bool BerryPublishPage::escape()
 
 QString BerryPublishPage::packVersion() const
 {
-    QFile file(QDir(m_packRoot).filePath(QStringLiteral("pack.toml")));
+    QFile file(QDir(buildRoot()).filePath(QStringLiteral("pack.toml")));
     if (!file.open(QIODevice::ReadOnly))
         return QString();
     return field(QString::fromUtf8(file.readAll()), QStringLiteral("version"));
@@ -3179,6 +3997,10 @@ void BerryPublishPage::setBusy(bool busy)
         m_pushClient->setEnabled(!busy);
     if (m_snapshots)
         m_snapshots->setEnabled(!busy);
+    if (m_buildPick)
+        m_buildPick->setEnabled(!busy);
+    if (m_addToBuild)
+        m_addToBuild->setEnabled(!busy && !buildRoot().isEmpty());
 
     if (busy) {
         if (m_publish)
@@ -3195,6 +4017,9 @@ void BerryPublishPage::setBusy(bool busy)
     refreshSummary();
     updateBackupsButton();
     updateSnapshotsButton();
+    // A publish also marks a snapshot as the live build, so the picker and its
+    // "у игроков" mark are read again as soon as the script ends.
+    refreshBuilds();
     // A side push changes what is live, so both lists and the current-build
     // line are read again as soon as the script ends.
     refreshReleases();
@@ -3220,6 +4045,7 @@ void BerryPublishPage::runScript(const QStringList& scriptArgs, const QString& s
     }
 
     setBusy(true);
+    m_lastScriptExit = -1;
     // The log sits under the tabs, so the author keeps watching the list he
     // pushed from instead of being thrown back to «Файлы».
     m_log->clear();
@@ -3242,12 +4068,14 @@ void BerryPublishPage::runScript(const QStringList& scriptArgs, const QString& s
         if (error != QProcess::FailedToStart)
             return;
         m_process = nullptr;
+        m_lastScriptExit = -2;
         setBusy(false);
         setStatus(tr("Не удалось запустить скрипт: %1").arg(process->errorString()), theme::Err);
     });
     connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this, process, successText, failureText, rescan](int code, QProcess::ExitStatus) {
                 m_process = nullptr;
+                m_lastScriptExit = code;
                 setBusy(false);
                 if (m_stopped) {
                     // The author stopped it on purpose, so the exit code is

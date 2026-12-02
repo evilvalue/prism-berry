@@ -150,9 +150,14 @@ int main(int argc, char* argv[])
     const QCommandLineOption selfTestOption(QStringLiteral("self-test"),
                                             QStringLiteral("Send every shortcut and menu item, write <folder>/selftest.log and exit"),
                                             QStringLiteral("folder"));
+    const QCommandLineOption opsOption(
+        QStringLiteral("ops"),
+        QStringLiteral("Run build operations without dialogs (ACTION|ARG|…), log the result and exit"),
+        QStringLiteral("spec"));
     parser.addOption(instanceOption);
     parser.addOption(shotOption);
     parser.addOption(selfTestOption);
+    parser.addOption(opsOption);
     parser.process(app);
 
     berry::theme::init();
@@ -162,9 +167,10 @@ int main(int argc, char* argv[])
                                                        berry::devToolsOverrideDir());
     const QString shotDir = parser.value(shotOption);
     const QString selfTestDir = parser.value(selfTestOption);
-    // Screen and behaviour runs are not "the editor a developer works in":
-    // they take no channel, so a normal editor can stay open next to them.
-    const bool review = !shotDir.isEmpty() || !selfTestDir.isEmpty();
+    const QStringList ops = parser.values(opsOption);
+    // Screen, behaviour and operation runs are not "the editor a developer
+    // works in": they take no channel, so a normal editor can stay open.
+    const bool review = !shotDir.isEmpty() || !selfTestDir.isEmpty() || !ops.isEmpty();
     const QString logPath = shotDir.isEmpty()
                                 ? QDir(berry::devtools::dataRoot()).filePath(QStringLiteral("berry-devtools.log"))
                                 : QDir(shotDir).filePath(QStringLiteral("qt.log"));
@@ -236,7 +242,32 @@ int main(int argc, char* argv[])
     page->opened();
 
     window = new berry::DevToolsWindow(page);
-    window->show();
+    if (ops.isEmpty())
+        window->show();
+    // What the window opened with: the launcher hands over an instance, and the
+    // page picks the build from there. One line on disk is what a real start
+    // from the launcher can be checked against.
+    qInfo("editor build=%s root=%s", qUtf8Printable(page->workingBuild()),
+          qUtf8Printable(page->buildRoot()));
+
+    // Operation run: the same functions the dialogs call, without a dialog, so
+    // a real edit can be exercised and read back from the log.
+    if (!ops.isEmpty()) {
+        int code = 0;
+        for (const QString& spec : ops) {
+            const QString result = page->reviewOperation(spec);
+            qInfo("ops %s -> %s", qUtf8Printable(spec),
+                  result.isEmpty() ? "OK" : qUtf8Printable(QStringLiteral("FAIL: ") + result));
+            if (!result.isEmpty())
+                code = 1;
+        }
+        const QString output = page->scriptLog();
+        if (!output.isEmpty())
+            qInfo("ops script log:\n%s", qUtf8Printable(output));
+        delete window;
+        delete instance;
+        return code;
+    }
 
     if (!shotDir.isEmpty())
         captureShots(window, page, shotDir, devToolsDir, page->packRoot());
