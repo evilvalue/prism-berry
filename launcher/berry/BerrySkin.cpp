@@ -22,6 +22,7 @@
 #include <QPainter>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QStringList>
 #include <QUuid>
 
 #include "berry/BerryConfig.h"
@@ -198,6 +199,12 @@ QString Skins::clientConfig()
     return root.isEmpty() ? QString() : QDir::cleanPath(root + QStringLiteral("/config/quickskin-client.json"));
 }
 
+QString Skins::appearanceStorage()
+{
+    const QString root = Config::gameRoot();
+    return root.isEmpty() ? QString() : QDir::cleanPath(root + QStringLiteral("/config/quickskin_preferences.json"));
+}
+
 QString Skins::preferencesFile()
 {
     return libraryDir() + QStringLiteral("/skin-preferences.json");
@@ -341,14 +348,44 @@ void Skins::editConfig(const std::function<void(QJsonObject&)>& edit)
     writeJson(path, json);
 }
 
+/// The skin the game wears is per account: QuickSkin keeps it in
+/// config/quickskin_preferences.json (players[<uuid>].lastSkinId), which is what
+/// it restores on the next launch. Writing only the global activeSkinHash made
+/// a skin applied in the launcher disappear again as soon as the game started.
+void Skins::writePlayerPreference(const QString& uuid, const QString& hash, const QString& model)
+{
+    const QString path = appearanceStorage();
+    if (path.isEmpty() || uuid.isEmpty())
+        return;
+    QJsonObject root = readJson(path);
+    QJsonObject players = root.value(QStringLiteral("players")).toObject();
+    QJsonObject entry = players.value(uuid).toObject();
+    entry.insert(QStringLiteral("lastSkinId"), QStringLiteral("sha256-") + hash);
+    if (model == QLatin1String("classic") || model == QLatin1String("slim"))
+        entry.insert(QStringLiteral("lastModelType"), model);
+    if (!entry.contains(QStringLiteral("favorites")))
+        entry.insert(QStringLiteral("favorites"), QJsonObject{});
+    players.insert(uuid, entry);
+    root.insert(QStringLiteral("players"), players);
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    writeJson(path, root);
+}
+
 void Skins::writeSkinConfig(const QString& hash, const QString& nick, const QString& model)
 {
     const QString normalized = model == QLatin1String("classic") || model == QLatin1String("slim")
                                    ? model
                                    : QStringLiteral("auto");
+    const QString value = QStringLiteral("sha256-") + hash;
+    // The account can be known under its offline UUID and under the UUID the
+    // server handed out; QuickSkin keeps an entry per known key, so update all
+    // of them instead of only the offline one the launcher can compute itself.
+    QStringList uuids;
+    if (!nick.isEmpty())
+        uuids.append(offlineUuid(nick));
     editConfig([&](QJsonObject& json) {
-        json.insert(QStringLiteral("activeSkinHash"), QStringLiteral("sha256-") + hash);
-        json.insert(QStringLiteral("playerOwnSkinHash"), QStringLiteral("sha256-") + hash);
+        json.insert(QStringLiteral("activeSkinHash"), value);
+        json.insert(QStringLiteral("playerOwnSkinHash"), value);
         json.insert(QStringLiteral("playerOwnSkinHidden"), false);
         json.insert(QStringLiteral("activeModelType"), normalized);
         if (!nick.isEmpty()) {
@@ -356,12 +393,24 @@ void Skins::writeSkinConfig(const QString& hash, const QString& nick, const QStr
             json.insert(QStringLiteral("playerOwnSkinAccount"), account);
             QJsonObject accounts = json.value(QStringLiteral("accountSkins")).toObject();
             QJsonObject skins = accounts.value(QStringLiteral("skins")).toObject();
-            skins.insert(account, QStringLiteral("sha256-") + hash);
+            const QString suffix = QLatin1Char(':') + nick;
+            const QStringList known = skins.keys();
+            for (const QString& key : known) {
+                if (!key.endsWith(suffix, Qt::CaseInsensitive))
+                    continue;
+                skins.insert(key, value);
+                const QString uuid = key.section(QLatin1Char(':'), 0, 0);
+                if (!uuid.isEmpty() && !uuids.contains(uuid))
+                    uuids.append(uuid);
+            }
+            skins.insert(account, value);
             accounts.insert(QStringLiteral("skins"), skins);
             accounts.insert(QStringLiteral("migrated"), true);
             json.insert(QStringLiteral("accountSkins"), accounts);
         }
     });
+    for (const QString& uuid : uuids)
+        writePlayerPreference(uuid, hash, normalized);
 }
 
 void Skins::writeCapeConfig(const QString& hash)

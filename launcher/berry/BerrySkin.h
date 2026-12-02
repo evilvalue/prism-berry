@@ -38,6 +38,8 @@ class Skins {
     static QString instanceSkins();
     static QString instanceCapes();
     static QString clientConfig();
+    /// QuickSkin's per-account "last worn skin" store: config/quickskin_preferences.json.
+    static QString appearanceStorage();
     static QString preferencesFile();
 
     /// Empty string when the QuickSkin jar is installed, otherwise a reason.
@@ -70,6 +72,7 @@ class Skins {
     static QString hashOf(const QString& path, bool cape);
     static QString copyInto(const QString& source, bool cape, QString* error);
     static void writeSkinConfig(const QString& hash, const QString& nick, const QString& model);
+    static void writePlayerPreference(const QString& uuid, const QString& hash, const QString& model);
     static void writeCapeConfig(const QString& hash);
     static void writePreference(const QString& hash, const QString& model, const QString& cape);
     static void editConfig(const std::function<void(QJsonObject&)>& edit);
