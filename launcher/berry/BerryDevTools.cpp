@@ -19,6 +19,7 @@
 #include <QStandardPaths>
 #include <QStringList>
 #include <QTextStream>
+#include <QTimer>
 
 namespace berry {
 
@@ -109,6 +110,38 @@ EditorProbe askRunningEditor(const QString& instanceRoot, int timeoutMs)
     return answered ? EditorProbe::Raised : EditorProbe::Silent;
 }
 
+void requestEditorRaise(const QString& instanceRoot)
+{
+    auto* socket = new QLocalSocket;
+    socket->connectToServer(editorChannelName(instanceRoot));
+    if (!socket->waitForConnected(300)) {
+        delete socket;
+        return;
+    }
+    socket->write("raise\n");
+    socket->flush();
+    // The connection is left open for a moment: an editor that is still
+    // building its window reads this when its event loop starts, and closing
+    // the pipe under it would drop the request.
+    QObject::connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+    QTimer::singleShot(3000, socket, &QObject::deleteLater);
+}
+
+int editorOwnerAgeSeconds(const QString& instanceRoot)
+{
+    const QString path = QDir(devToolsDataRoot()).filePath(editorChannelName(instanceRoot) + QStringLiteral(".lock"));
+    QLockFile lock(path);
+    qint64 pid = 0;
+    QString host;
+    QString app;
+    if (!lock.getLockInfo(&pid, &host, &app))
+        return -1;
+    const QDateTime taken = QFileInfo(path).lastModified();
+    if (!taken.isValid())
+        return -1;
+    return int(taken.secsTo(QDateTime::currentDateTime()));
+}
+
 QString devToolsDataRoot()
 {
     const QString override = qEnvironmentVariable("BERRY_DEVTOOLS_DATA");
@@ -174,7 +207,9 @@ void EditorChannel::accept()
 {
     while (QLocalSocket* socket = m_server.nextPendingConnection()) {
         QObject::connect(socket, &QLocalSocket::disconnected, socket, &QLocalSocket::deleteLater);
-        QObject::connect(socket, &QLocalSocket::readyRead, socket, [this, socket] {
+        const auto answer = [this, socket] {
+            if (socket->bytesAvailable() == 0)
+                return;
             if (!socket->readAll().startsWith("raise"))
                 return;
             if (m_onRaise)
@@ -182,7 +217,11 @@ void EditorChannel::accept()
             socket->write("ok\n");
             socket->flush();
             socket->disconnectFromServer();
-        });
+        };
+        QObject::connect(socket, &QLocalSocket::readyRead, socket, answer);
+        // A start that raced this editor may have written before the window
+        // existed: those bytes are already here.
+        answer();
     }
 }
 

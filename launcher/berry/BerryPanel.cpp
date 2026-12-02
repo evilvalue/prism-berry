@@ -1264,6 +1264,20 @@ bool Panel::launchDevTools()
             return true;
         }
         if (probe == berry::EditorProbe::Silent) {
+            // An editor started a moment ago owns the instance but is still
+            // building its window, so it cannot answer yet. That is a start in
+            // progress: a second press must not be read as a stuck editor.
+            const int age = berry::editorOwnerAgeSeconds(instanceRoot);
+            if (age >= 0 && age <= 10) {
+                // The press still counts as "bring the window forward": the
+                // editor reads it as soon as its event loop starts.
+                berry::requestEditorRaise(instanceRoot);
+                const QString opening = tr("Редактор сборки уже открывается — окно появится через несколько секунд.");
+                if (m_devStatus)
+                    m_devStatus->setText(opening);
+                reportDevTools(QStringLiteral("opening: lock age=%1s").arg(age));
+                return true;
+            }
             // Something holds the channel and never answers. A second editor
             // would fight over the same state file, so the developer is told
             // what to do instead of being given a duplicate window.

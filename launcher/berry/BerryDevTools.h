@@ -57,6 +57,21 @@ enum class EditorProbe {
 /// Asks the editor that is already open for `instanceRoot` to come forward.
 EditorProbe askRunningEditor(const QString& instanceRoot, int timeoutMs = 600);
 
+/// Asks for the window without waiting for the answer.
+///
+/// An editor that is still building its window owns the channel but reads it
+/// only when its event loop starts, so the request has to stay in the pipe
+/// instead of being dropped by a timeout.
+void requestEditorRaise(const QString& instanceRoot);
+
+/// Seconds since the editor that owns `instanceRoot` took the instance, or -1
+/// when nobody owns it.
+///
+/// A press that lands while an editor is still building its window finds the
+/// channel held but silent; the age tells that apart from an editor that has
+/// been stuck for a while.
+int editorOwnerAgeSeconds(const QString& instanceRoot);
+
 /// Data folder the launcher and the module share (`%APPDATA%/BerryTrip`;
 /// BERRY_DEVTOOLS_DATA moves it for tests). Both programs must agree: the
 /// module log and the editor's state live there.
