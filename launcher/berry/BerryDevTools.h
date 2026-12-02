@@ -66,6 +66,18 @@ enum class EditorProbe {
 /// to come forward.
 EditorProbe askRunningEditor(const QString& instanceRoot, const QString& buildTag = QString(), int timeoutMs = 600);
 
+/// Closes editors of this instance that run another build and returns how
+/// many were closed.
+///
+/// Every build says who it is: an editor writes `<dataRoot>/editor-owners/
+/// <channel>.owner` when it takes the instance, holding its pid, build tag and
+/// the instance folder. A process whose tag is not this launcher's editor tag
+/// is stale — it is the window of an older interface, and it is closed so the
+/// press ends in the current editor. An editor of the current tag is never
+/// touched here, no matter how busy it is, and a legacy editor (one that
+/// predates owner files) is found by the untagged channel lock it still holds.
+int closeStaleEditors(const QString& instanceRoot, const QString& buildTag);
+
 /// Asks for the window without waiting for the answer.
 ///
 /// An editor that is still building its window owns the channel but reads it
@@ -106,13 +118,19 @@ public:
     EditorChannel(const EditorChannel&) = delete;
     EditorChannel& operator=(const EditorChannel&) = delete;
 
+    ~EditorChannel();
+
     /// False when another editor already owns this instance.
     bool claim();
 
 private:
     void accept();
+    void writeOwnerFile();
 
     QString m_name;
+    QString m_instanceRoot;
+    QString m_buildTag;
+    QString m_ownerFile;
     std::function<void()> m_onRaise;
     QLocalServer m_server;
     QLockFile m_lock;

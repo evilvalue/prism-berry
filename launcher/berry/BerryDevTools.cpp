@@ -15,13 +15,81 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QLocalServer>
+#include <QCoreApplication>
 #include <QLocalSocket>
+#include <QProcess>
 #include <QStandardPaths>
 #include <QStringList>
 #include <QTextStream>
 #include <QTimer>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 namespace berry {
+
+namespace {
+
+/// Path of the executable behind `pid`, or an empty string when the process is
+/// gone or cannot be queried.
+QString processImagePath(qint64 pid)
+{
+#ifdef Q_OS_WIN
+    if (pid <= 0)
+        return QString();
+    HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, DWORD(pid));
+    if (!handle)
+        return QString();
+    wchar_t buffer[4096];
+    DWORD size = DWORD(4096);
+    const bool ok = QueryFullProcessImageNameW(handle, 0, buffer, &size);
+    CloseHandle(handle);
+    return ok ? QString::fromWCharArray(buffer, int(size)) : QString();
+#else
+    Q_UNUSED(pid);
+    return QString();
+#endif
+}
+
+/// True only when `pid` is a module editor: the name is checked against the
+/// image the system reports, so a recycled pid can never be closed by mistake.
+bool isEditorProcess(qint64 pid)
+{
+    const QString path = processImagePath(pid);
+    if (path.isEmpty())
+        return false;
+    return QFileInfo(path).fileName().startsWith(QStringLiteral("berry-devtools-qt"));
+}
+
+bool terminateEditor(qint64 pid)
+{
+    if (!isEditorProcess(pid))
+        return false;
+    QProcess kill;
+    kill.setProgram(QStringLiteral("taskkill"));
+    kill.setArguments({ QStringLiteral("/PID"), QString::number(pid), QStringLiteral("/F") });
+    kill.start();
+    return kill.waitForFinished(5000) && kill.exitCode() == 0;
+}
+
+QString ownerDirectory()
+{
+    return QDir(devToolsDataRoot()).filePath(QStringLiteral("editor-owners"));
+}
+
+QString instanceKey(const QString& instanceRoot)
+{
+    QString key = QFileInfo(instanceRoot).canonicalFilePath();
+    if (key.isEmpty())
+        key = QDir(instanceRoot).absolutePath();
+#ifdef Q_OS_WIN
+    key = key.toLower();
+#endif
+    return key;
+}
+
+}  // namespace
 
 QString findDevToolsDir(const QString& dataRoot, const QString& exeDir, const QString& overrideDir)
 {
@@ -127,6 +195,60 @@ EditorProbe askRunningEditor(const QString& instanceRoot, const QString& buildTa
     return answered ? EditorProbe::Raised : EditorProbe::Silent;
 }
 
+int closeStaleEditors(const QString& instanceRoot, const QString& buildTag)
+{
+    int closed = 0;
+    const QString key = instanceKey(instanceRoot);
+
+    // Owners are per build: every editor writes who it is when it takes the
+    // instance, and the launcher closes exactly the rows whose tag is not its
+    // own. The current tag is never closed, answering or not.
+    QDir owners(ownerDirectory());
+    const QStringList files = owners.entryList({ QStringLiteral("*.owner") }, QDir::Files);
+    for (const QString& name : files) {
+        const QString path = owners.filePath(name);
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            QFile::remove(path);
+            continue;
+        }
+        const QStringList lines = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'));
+        file.close();
+        const qint64 pid = lines.value(0).trimmed().toLongLong();
+        const QString tag = lines.value(1).trimmed();
+        const QString owner = lines.value(2).trimmed();
+        if (owner != key) {
+            continue;
+        }
+        if (tag == buildTag) {
+            continue;
+        }
+        if (terminateEditor(pid)) {
+            ++closed;
+        }
+        // A dead owner's row goes away either way: the pid it names is gone or
+        // was already another process when checked.
+        QFile::remove(path);
+    }
+
+    // Editors that predate owner files write no row, but they do hold the
+    // untagged channel lock of this instance. Only an older build uses it: the
+    // current one always names its channel after its tag.
+    if (!buildTag.isEmpty()) {
+        const QString legacyLock = QDir(devToolsDataRoot()).filePath(editorChannelName(instanceRoot) + QStringLiteral(".lock"));
+        QLockFile lock(legacyLock);
+        qint64 pid = 0;
+        QString host;
+        QString app;
+        if (lock.getLockInfo(&pid, &host, &app) && terminateEditor(pid)) {
+            ++closed;
+            QFile::remove(legacyLock);
+        }
+    }
+
+    return closed;
+}
+
 void requestEditorRaise(const QString& instanceRoot, const QString& buildTag)
 {
     auto* socket = new QLocalSocket;
@@ -200,9 +322,28 @@ QString lockPath(const QString& instanceRoot, const QString& buildTag)
 }  // namespace
 
 EditorChannel::EditorChannel(QString instanceRoot, QString buildTag, std::function<void()> onRaise)
-    : m_name(editorChannelName(instanceRoot, buildTag)), m_onRaise(std::move(onRaise)),
+    : m_name(editorChannelName(instanceRoot, buildTag)), m_instanceRoot(instanceRoot), m_buildTag(buildTag),
+      m_ownerFile(QDir(ownerDirectory()).filePath(m_name + QStringLiteral(".owner"))), m_onRaise(std::move(onRaise)),
       m_lock(lockPath(instanceRoot, buildTag))
 {
+}
+
+EditorChannel::~EditorChannel()
+{
+    // Only this build's ownership row is ours to remove.
+    if (!m_ownerFile.isEmpty())
+        QFile::remove(m_ownerFile);
+}
+
+void EditorChannel::writeOwnerFile()
+{
+    QDir().mkpath(ownerDirectory());
+    QFile file(m_ownerFile);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
+        return;
+    QTextStream(&file) << qint64(QCoreApplication::applicationPid()) << '\n'
+                       << m_buildTag << '\n'
+                       << instanceKey(m_instanceRoot) << '\n';
 }
 
 bool EditorChannel::claim()
@@ -212,6 +353,8 @@ bool EditorChannel::claim()
     // blocks the next start.
     if (!m_lock.tryLock(0))
         return false;
+
+    writeOwnerFile();
 
     if (m_server.listen(m_name))
         QObject::connect(&m_server, &QLocalServer::newConnection, &m_server, [this] { accept(); });

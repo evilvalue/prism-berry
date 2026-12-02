@@ -1257,6 +1257,18 @@ bool Panel::launchDevTools()
     // gameRoot is <instance>/minecraft: the editor works on the instance itself.
     const QString instanceRoot = m_instance ? QFileInfo(m_instance->gameRoot()).dir().absolutePath() : QString();
 
+    // A window left open by an older build is closed here, by its own build
+    // tag, before anything is asked to come forward: otherwise the press would
+    // either raise the old interface or collide with its channel. Editors of
+    // the current build are never closed, even while they are busy.
+    if (!instanceRoot.isEmpty()) {
+        const int stale = berry::closeStaleEditors(instanceRoot, buildTag);
+        if (stale > 0) {
+            berry::logEditorStart(QStringLiteral("stale editors closed: %1").arg(stale));
+            reportDevTools(QStringLiteral("stale closed: %1").arg(stale));
+        }
+    }
+
     // One editor per instance. A second press brings the open window forward
     // instead of starting a process that would overwrite the same state files;
     // the check asks the editor's own channel, so a hand-started exe counts too.
