@@ -394,6 +394,12 @@ int main(int argc, char* argv[])
     // starts on its own instead of being taken for a second start of this one.
     const QString next = berry::takeEditorSnapshot();
     if (!next.isEmpty() && next != snapshot) {
+        // This process is alive until the new window replaces it, and the next
+        // editor would read this pid, take the window for one of another
+        // snapshot and kill it on the way out. The window is closed, so the
+        // file can go first.
+        QFile::remove(editorPidFile());
+        QFile::remove(editorTagFile());
         berry::logEditorStart(QStringLiteral("restart on snapshot %1").arg(next));
         QProcess::startDetached(exePath, { QStringLiteral("--snapshot"), next }, exeDir);
     }

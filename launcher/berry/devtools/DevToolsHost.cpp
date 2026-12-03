@@ -120,12 +120,26 @@ bool copyFile(const QString& from, const QString& to)
     return QFile::copy(from, to);
 }
 
+/// True when `path` itself is a link, even when the folder it points at is
+/// gone. QFileInfo::exists follows the link, so a junction left behind by a
+/// deleted snapshot used to look absent: it was not removed, `mklink` then
+/// refused the path, and the editor would not open at all.
+bool linkPresent(const QString& path)
+{
+#ifdef Q_OS_WIN
+    const DWORD attributes = GetFileAttributesW(reinterpret_cast<LPCWSTR>(path.utf16()));
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+#else
+    return QFileInfo(path).isSymLink() || QFileInfo::exists(path);
+#endif
+}
+
 /// Removes the `minecraft` entry of the editor instance. A junction must be
 /// removed as a directory entry, never followed: deleting through it would
 /// delete the snapshot the editor is showing.
 void removeMinecraftLink(const QString& path)
 {
-    if (!QFileInfo::exists(path))
+    if (!linkPresent(path))
         return;
 #ifdef Q_OS_WIN
     QProcess::execute(QStringLiteral("cmd"),
@@ -154,14 +168,39 @@ QString activeSnapshotName(const QString& devToolsDir)
     if (devToolsDir.isEmpty())
         return QString();
     const QString folder = QDir(devToolsDir).filePath(QStringLiteral("snapshots"));
+    const auto usable = [&folder](const QString& name) {
+        const QDir snapshot(QDir(folder).filePath(name));
+        return QFileInfo::exists(snapshot.filePath(QStringLiteral("manifest.json"))) &&
+               QFileInfo::exists(snapshot.filePath(QStringLiteral("build")));
+    };
+
+    QString name;
     QFile file(QDir(folder).filePath(QStringLiteral("active.json")));
-    if (!file.open(QIODevice::ReadOnly))
-        return QString();
-    const auto json = QJsonDocument::fromJson(file.readAll());
-    const QString name = json.object().value(QStringLiteral("name")).toString();
-    if (name.isEmpty() || !QFileInfo::exists(QDir(folder).filePath(name + QStringLiteral("/manifest.json"))))
-        return QString();
-    return name;
+    if (file.open(QIODevice::ReadOnly))
+        name = QJsonDocument::fromJson(file.readAll()).object().value(QStringLiteral("name")).toString();
+    if (!name.isEmpty() && usable(name))
+        return name;
+
+    // active.json can name a snapshot that is no longer there (deleted in
+    // Explorer, or before the launcher learned to move the mark on). The editor
+    // then refused to open while other builds sat right next to it, so the
+    // newest remaining build is shown instead.
+    QString newest;
+    QDateTime newestTime;
+    const QFileInfoList snapshots =
+        QDir(folder).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::NoSort);
+    for (const QFileInfo& snapshot : snapshots) {
+        if (!usable(snapshot.fileName()))
+            continue;
+        if (newest.isEmpty() || snapshot.lastModified() > newestTime) {
+            newest = snapshot.fileName();
+            newestTime = snapshot.lastModified();
+        }
+    }
+    if (!newest.isEmpty())
+        berry::logEditorStart(QStringLiteral("active snapshot %1 is gone; opening %2")
+                                  .arg(name.isEmpty() ? QStringLiteral("(none)") : name, newest));
+    return newest;
 }
 
 SnapshotTarget prepareSnapshotInstance(const QString& devToolsDir, const QString& snapshot)

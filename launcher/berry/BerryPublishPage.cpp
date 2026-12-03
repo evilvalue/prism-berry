@@ -2947,6 +2947,7 @@ void BerryPublishPage::openSnapshots()
                                                   QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
         if (answer != QMessageBox::Yes)
             return;
+        const bool wasActive = name == activeSnapshot();
         if (!QDir(dir.filePath(name)).removeRecursively()) {
             QMessageBox::warning(&dialog, tr("Удалить снапшот"),
                                  tr("Не удалось удалить «%1»: файлы снапшота заняты.").arg(row->text(0)));
@@ -2954,6 +2955,15 @@ void BerryPublishPage::openSnapshots()
         }
         fill();
         updateSnapshotsButton();
+        // Deleting the build players are on left active.json naming a folder
+        // that no longer exists: the module then reported no active build and
+        // the editor refused to open. The newest remaining snapshot takes over,
+        // the same one this list now shows first.
+        if (wasActive) {
+            const QVector<BackupEntry> remaining = readBackups(dir);
+            if (!remaining.isEmpty())
+                setActiveSnapshot(remaining.first().name);
+        }
     });
     connect(pushClient, &QPushButton::clicked, &dialog, [this, list, &dialog] {
         QTreeWidgetItem* row = list->currentItem();
