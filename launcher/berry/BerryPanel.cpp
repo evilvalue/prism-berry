@@ -20,6 +20,7 @@
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QDockWidget>
 #include <QEnterEvent>
 #include <QEvent>
@@ -1246,21 +1247,63 @@ bool Panel::launchDevTools()
     QProcess process;
     process.setProgram(editor);
     process.setWorkingDirectory(dir);
+    // The editor reports a refusal through the log instead of a message box
+    // when the launcher started it: the card is where the developer looks.
+    qputenv("BERRY_DEVTOOLS_FROM_LAUNCHER", "1");
     qint64 pid = 0;
-    if (!process.startDetached(&pid))
+    const bool detached = process.startDetached(&pid);
+    qunsetenv("BERRY_DEVTOOLS_FROM_LAUNCHER");
+    if (!detached)
         return refuse(tr("Не удалось запустить редактор сборки: %1")
                           .arg(QDir::toNativeSeparators(editor)));
 
-    if (m_devStatus) {
-        m_devStatus->setText(m_instance && m_instance->isRunning()
-                                 ? tr("Редактор сборки открыт. Minecraft запущен: правки сборки "
-                                      "лучше делать после выхода из игры.")
-                                 : tr("Редактор сборки открыт: моды, ресурспаки и шейдеры ставятся "
-                                      "прямо в снапшот."));
-    }
+    // "Открыт" has to mean a window, not a started process: the editor refuses
+    // to open when there is no snapshot, and then only its own message box is
+    // left. It writes its pid before Prism builds the window, so the card waits
+    // for that pid and reports the reason when the program is already gone.
+    if (m_devStatus)
+        m_devStatus->setText(tr("Открываю редактор сборки…"));
     reportDevTools(QStringLiteral("started pid=%1 module=%2 editor=%3")
                        .arg(pid)
                        .arg(QDir::toNativeSeparators(dir), QDir::toNativeSeparators(editor)));
+
+    const QString logPath = QDir(berry::devToolsDataRoot()).filePath(QStringLiteral("berry-devtools.log"));
+    auto* clock = new QElapsedTimer;
+    clock->start();
+    auto* poll = new QTimer(this);
+    poll->setInterval(100);
+    connect(poll, &QTimer::timeout, this, [this, poll, clock, pid, logPath] {
+        const auto finish = [this, poll, clock](const QString& text, bool opened) {
+            poll->stop();
+            poll->deleteLater();
+            delete clock;
+            if (m_devStatus)
+                m_devStatus->setText(text);
+            if (!opened)
+                notice(text);
+            reportDevTools((opened ? QStringLiteral("ready: ") : QStringLiteral("failed: ")) + text);
+        };
+        if (berry::runningEditorPid() > 0) {
+            finish(m_instance && m_instance->isRunning()
+                       ? tr("Редактор сборки открыт. Minecraft запущен: правки сборки лучше делать "
+                            "после выхода из игры.")
+                       : tr("Редактор сборки открыт: моды, ресурспаки и шейдеры ставятся прямо в снапшот."),
+                   true);
+            return;
+        }
+        if (!berry::isEditorRunning(pid)) {
+            const QString reason = berry::lastEditorFailure();
+            finish(reason.isEmpty()
+                       ? tr("Редактор не открылся: смотри %1").arg(QDir::toNativeSeparators(logPath))
+                       : tr("Редактор не открылся: %1").arg(reason),
+                   false);
+            return;
+        }
+        if (clock->elapsed() >= 12000)
+            finish(tr("Редактор не открылся за 12 секунд: смотри %1").arg(QDir::toNativeSeparators(logPath)),
+                   false);
+    });
+    poll->start();
     return true;
 }
 

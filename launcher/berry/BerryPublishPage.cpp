@@ -25,6 +25,7 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDir>
@@ -58,6 +59,7 @@
 #include <QShortcut>
 #include <QSet>
 #include <QSplitter>
+#include <QTextStream>
 #include <QStandardPaths>
 #include <QTabWidget>
 #include <QTextCursor>
@@ -281,6 +283,30 @@ BerryPublishPage::BerryPublishPage(devtools::Instance* instance, QWidget* parent
     buildUi();
     scan();
     populate();
+
+    // Verification hook: one dialog-free operation inside the real window, so
+    // the pages, the junction and the snapshot files are the ones a developer
+    // gets (specs in reviewOperation). Cleared before running: the window
+    // restarted on another snapshot must not repeat it.
+    const QByteArray operation = qgetenv("BERRY_DEVTOOLS_OP");
+    if (!operation.isEmpty()) {
+        qunsetenv("BERRY_DEVTOOLS_OP");
+        const QString spec = QString::fromUtf8(operation);
+        QTimer::singleShot(2500, this, [this, spec] {
+            const QString error = reviewOperation(spec);
+            const QString result =
+                QStringLiteral("op %1: %2").arg(spec, error.isEmpty() ? QStringLiteral("ok") : error);
+            berry::logEditorStart(result);
+            const QString report = qEnvironmentVariable("BERRY_DEVTOOLS_OP_REPORT");
+            if (!report.isEmpty()) {
+                QFile file(report);
+                if (file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text))
+                    QTextStream(&file) << result << '\n';
+            }
+            if (qEnvironmentVariableIsSet("BERRY_DEVTOOLS_OP_QUIT"))
+                QTimer::singleShot(500, qApp, &QCoreApplication::quit);
+        });
+    }
 }
 
 QIcon BerryPublishPage::icon() const
@@ -2947,23 +2973,10 @@ void BerryPublishPage::openSnapshots()
                                                   QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
         if (answer != QMessageBox::Yes)
             return;
-        const bool wasActive = name == activeSnapshot();
-        if (!QDir(dir.filePath(name)).removeRecursively()) {
-            QMessageBox::warning(&dialog, tr("Удалить снапшот"),
-                                 tr("Не удалось удалить «%1»: файлы снапшота заняты.").arg(row->text(0)));
-            return;
-        }
+        // The removal, the players' mark and the restart of a window that was
+        // editing this build are one operation: the dialog only asks.
+        deleteSnapshot(name, true);
         fill();
-        updateSnapshotsButton();
-        // Deleting the build players are on left active.json naming a folder
-        // that no longer exists: the module then reported no active build and
-        // the editor refused to open. The newest remaining snapshot takes over,
-        // the same one this list now shows first.
-        if (wasActive) {
-            const QVector<BackupEntry> remaining = readBackups(dir);
-            if (!remaining.isEmpty())
-                setActiveSnapshot(remaining.first().name);
-        }
     });
     connect(pushClient, &QPushButton::clicked, &dialog, [this, list, &dialog] {
         QTreeWidgetItem* row = list->currentItem();
@@ -3001,8 +3014,7 @@ void BerryPublishPage::openSnapshots()
         // Prism's event loop has returned, so the next window never races this
         // one for the editor's data folder.
         if (!m_selfTestMode) {
-            berry::requestEditorSnapshot(name);
-            QCoreApplication::quit();
+            workOnSnapshot(name);
             return;
         }
         // The picker has to show the same build the page now edits.
@@ -3090,6 +3102,82 @@ void BerryPublishPage::setActiveSnapshot(const QString& name)
     runScript({ QStringLiteral("-SetActive"), name }, tr("Отмечаю сборку %1 как ту, что у игроков…").arg(name),
               tr("Готово: этот снапшот считается опубликованной сборкой."),
               tr("Не удалось отметить сборку: код %1 — смотри лог ниже."), false);
+}
+
+bool BerryPublishPage::writeActiveSnapshot(const QString& name) const
+{
+    const QString root = snapshotsDir();
+    if (root.isEmpty())
+        return false;
+    // An empty name clears the mark: no snapshot is left to point at.
+    QJsonObject payload;
+    payload.insert(QStringLiteral("name"), name);
+    payload.insert(QStringLiteral("time"),
+                   QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+    QSaveFile file(QDir(root).filePath(QStringLiteral("active.json")));
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
+        return false;
+    file.write(QJsonDocument(payload).toJson(QJsonDocument::Indented));
+    return file.commit();
+}
+
+void BerryPublishPage::workOnSnapshot(const QString& name)
+{
+    if (name.isEmpty())
+        return;
+    // The mods and shaders pages write into `<instance>/minecraft`, a junction
+    // to one snapshot's build: the window itself has to move, not only this
+    // page. Main starts the next window after Prism's event loop has returned,
+    // so the new process never races this one for the editor's data folder.
+    berry::requestEditorSnapshot(name);
+    QCoreApplication::quit();
+}
+
+bool BerryPublishPage::deleteSnapshot(const QString& name, bool interactive)
+{
+    const QString root = snapshotsDir();
+    if (root.isEmpty() || name.isEmpty() || !QFileInfo::exists(QDir(root).filePath(name)))
+        return false;
+
+    const bool wasActive = name == activeSnapshot();
+    if (!QDir(QDir(root).filePath(name)).removeRecursively()) {
+        if (interactive)
+            QMessageBox::warning(this, tr("Удалить снапшот"),
+                                 tr("Не удалось удалить «%1»: файлы снапшота заняты.").arg(name));
+        return false;
+    }
+    updateSnapshotsButton();
+    refreshBuilds();
+
+    // active.json must not keep naming a folder that is gone: the module then
+    // reports no active build. The newest remaining snapshot takes over, the
+    // same one the list shows first.
+    const QVector<BackupEntry> remaining = readBackups(QDir(root));
+    if (wasActive && !remaining.isEmpty() && !writeActiveSnapshot(remaining.first().name))
+        berry::logEditorStart(QStringLiteral("delete %1: active.json not written").arg(name));
+
+    const QString shown = QString::fromUtf8(qgetenv("BERRY_DEVTOOLS_SNAPSHOT_NAME"));
+    if (shown.isEmpty() || name != shown)
+        return true;
+
+    // The window was editing the snapshot just deleted: its `minecraft`
+    // junction points at a folder that no longer exists, so every install from
+    // the mods page would fail until it was reopened by hand. Move it to the
+    // build that is now newest, or close it when nothing is left.
+    if (remaining.isEmpty()) {
+        if (interactive)
+            QMessageBox::information(this, tr("Снапшоты"),
+                                     tr("Снапшот «%1» был последним: редактор закроется. Сделай новый снимок "
+                                        "и открой редактор снова.")
+                                         .arg(name));
+        writeActiveSnapshot(QString());
+        berry::logEditorStart(QStringLiteral("delete %1: last snapshot, closing the editor").arg(name));
+        QCoreApplication::quit();
+        return true;
+    }
+    berry::logEditorStart(QStringLiteral("delete %1: reopening the editor on %2").arg(name, remaining.first().name));
+    workOnSnapshot(remaining.first().name);
+    return true;
 }
 
 QString BerryPublishPage::activeSnapshot() const
@@ -3554,6 +3642,17 @@ QString BerryPublishPage::reviewOperation(const QString& spec)
         if (removeFromBuild(first, false))
             return QString();
         return tr("файл не удалён");
+    }
+    if (action == QLatin1String("delete")) {
+        if (first.isEmpty())
+            return tr("не указан снапшот");
+        return deleteSnapshot(first, false) ? QString() : tr("снапшот не удалён: %1").arg(first);
+    }
+    if (action == QLatin1String("work")) {
+        if (first.isEmpty() || !QFileInfo::exists(QDir(snapshotsDir()).filePath(first)))
+            return tr("снапшот не найден: %1").arg(first);
+        workOnSnapshot(first);
+        return QString();
     }
     if (action == QLatin1String("select")) {
         if (m_buildPick) {

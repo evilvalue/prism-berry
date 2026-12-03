@@ -134,7 +134,7 @@ class BerryPublishPage : public QWidget, public BasePage {
     /// on success, otherwise what went wrong. Specs: `add-file|folder|path`,
     /// `download|folder|url`, `modrinth|slug`, `remove|relPath`,
     /// `select|snapshot`, `active|snapshot`, `copy|snapshot[|newName]`,
-    /// `publish|snapshot|side`.
+    /// `publish|snapshot|side`, `delete|snapshot`, `work|snapshot`.
     QString reviewOperation(const QString& spec);
     /// Output of the last script run (packwiz/git/SFTP), for the review log.
     QString scriptLog() const;
@@ -225,6 +225,18 @@ class BerryPublishPage : public QWidget, public BasePage {
 
     // --- build snapshots (the published pack, not the instance) --------
     void openSnapshots();
+    /// Removes one snapshot and keeps the module consistent with its absence:
+    /// the players' mark moves to the newest remaining build, and a window that
+    /// was editing the deleted build reopens on that one — the same path as
+    /// «Работать с этим» — or closes when nothing is left. `interactive` asks
+    /// before refusing and warns; the review operation passes false.
+    bool deleteSnapshot(const QString& name, bool interactive);
+    /// Reopens the whole window on another snapshot (the «Работать с этим»
+    /// path): the mods page follows the junction, so the window has to move.
+    void workOnSnapshot(const QString& name);
+    /// Writes active.json the way push.py does, so the mark is already on disk
+    /// when the window closes.
+    bool writeActiveSnapshot(const QString& name) const;
     void snapshotBuildNow();
     void pushSnapshot(const QString& name, const QString& side);
     void copySnapshot(const QString& name);

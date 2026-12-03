@@ -295,6 +295,13 @@ bool alreadyOpen(const QString& exePath, const QString& tag)
 
 void showFailure(const QString& text)
 {
+    // Started from the launcher, the reason is read back from the log and put
+    // on the card: a message box here would be an orphan window the press knows
+    // nothing about, and the launcher would only say "did not open".
+    if (qEnvironmentVariableIsSet("BERRY_DEVTOOLS_FROM_LAUNCHER")) {
+        qCritical("%s", qUtf8Printable(text));
+        return;
+    }
 #ifdef Q_OS_WIN
     MessageBoxW(nullptr, text.toStdWString().c_str(), L"Редактор сборки", MB_OK | MB_ICONERROR);
 #else
