@@ -18,6 +18,11 @@
 #include "ui/pages/instance/VersionPage.h"
 #include "ui/pages/instance/WorldListPage.h"
 
+#ifdef BERRY_SOLO
+#include "berry/BerryPublishPage.h"
+#include "berry/devtools/DevToolsHost.h"
+#endif
+
 class InstancePageProvider : protected QObject, public BasePageProvider {
     Q_OBJECT
    public:
@@ -61,6 +66,18 @@ class InstancePageProvider : protected QObject, public BasePageProvider {
         add(new ScreenshotsPage(FS::PathCombine(inst->gameRoot(), "screenshots")), tr("Скриншоты"));
         add(new InstanceSettingsPage(inst), tr("Настройки сборки"));
         add(new OtherLogsPage("logs", tr("Other Logs"), "Other-Logs", inst), tr("Логи запусков"));
+
+#ifdef BERRY_SOLO
+        // The developer build of the launcher opens this window on a snapshot
+        // (see berry::openSnapshotEditor): the publishing page belongs next to
+        // the same Prism pages an author edits there. A normal player build
+        // never sets the variable, so the page is not reachable from a player
+        // window.
+        const QString snapshotBuild = qEnvironmentVariable("BERRY_DEVTOOLS_SNAPSHOT");
+        if (!snapshotBuild.isEmpty()) {
+            add(new berry::BerryPublishPage(new berry::devtools::Instance(snapshotBuild)), tr("Публикация"));
+        }
+#endif
         return values;
     }
 

@@ -95,6 +95,7 @@
 #include "berry/BerryPackSync.h"
 #include "berry/BerryPing.h"
 #include "berry/BerryServers.h"
+#include "berry/BerrySnapshotEditor.h"
 #include "berry/BerrySkin.h"
 #include "berry/BerrySkin3D.h"
 #include "berry/BerryTheme.h"
@@ -1233,103 +1234,43 @@ bool Panel::launchDevTools()
     const QString canonical = QFileInfo(found).canonicalFilePath();
     const QString dir = canonical.isEmpty() ? found : canonical;
 
-    // The editor is the module's own Qt binary, built from the same publishing
-    // page the launcher used to ship. Its folder comes first, then the launcher's
-    // own folder, so a module installed next to the launcher also works.
-    QString editor = QDir(dir).filePath(QStringLiteral("berry-devtools-qt.exe"));
-    if (!QFileInfo::exists(editor))
-        editor = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("berry-devtools-qt.exe"));
+    // The editor is the launcher's own Prism instance window. Its pages -
+    // version, mods with the Modrinth/CurseForge catalog, resource packs,
+    // shaders, worlds, servers and settings - are the real Prism pages; they
+    // work on the snapshot's build because that is the instance they are given.
+    const QString snapshot = berry::activeSnapshotName(dir);
+    if (snapshot.isEmpty())
+        return refuse(tr("В модуле нет снапшота сборки: сделай снимок в «Сборка → Снапшоты сборки»."));
 
-    if (!QFileInfo::exists(editor)) {
-        // The module has exactly one editor: the Qt binary. A module without it
-        // is half-installed, and saying so is better than starting something
-        // else that no longer exists.
-        return refuse(tr("В папке модуля нет berry-devtools-qt.exe: собери его (tools\\build-launcher.bat) "
-                         "и положи рядом с push.ps1 — %1")
-                          .arg(QDir::toNativeSeparators(dir)));
-    }
-
-    // The editor binary's own content names the channel: a window left behind
-    // by an older build owns another channel, so it can neither swallow this
-    // press nor be raised in place of today's editor.
-    const QString buildTag = berry::editorBuildTag(editor);
-
-    // gameRoot is <instance>/minecraft: the editor works on the instance itself.
-    const QString instanceRoot = m_instance ? QFileInfo(m_instance->gameRoot()).dir().absolutePath() : QString();
-
-    // A window left open by an older build is closed here, by its own build
-    // tag, before anything is asked to come forward: otherwise the press would
-    // either raise the old interface or collide with its channel. Editors of
-    // the current build are never closed, even while they are busy.
-    if (!instanceRoot.isEmpty()) {
-        const int stale = berry::closeStaleEditors(instanceRoot, buildTag);
-        if (stale > 0) {
-            berry::logEditorStart(QStringLiteral("stale editors closed: %1").arg(stale));
-            reportDevTools(QStringLiteral("stale closed: %1").arg(stale));
-        }
-    }
-
-    // One editor per instance. A second press brings the open window forward
-    // instead of starting a process that would overwrite the same state files;
-    // the check asks the editor's own channel, so a hand-started exe counts too.
-    if (!instanceRoot.isEmpty()) {
-        // The answer includes restoring the window, which can take longer than
-        // a bare pipe read: three seconds is "busy", not "stuck".
-        const berry::EditorProbe probe = berry::askRunningEditor(instanceRoot, buildTag, 3000);
-        if (probe == berry::EditorProbe::Raised) {
+    const berry::SnapshotEditorOpen opened = berry::openSnapshotEditor(dir, snapshot);
+    switch (opened.status) {
+        case berry::SnapshotEditorOpen::Failed:
+            return refuse(opened.detail);
+        case berry::SnapshotEditorOpen::Raised:
             if (m_devStatus)
-                m_devStatus->setText(tr("Редактор уже открыт — окно поднято наверх."));
-            reportDevTools(QStringLiteral("already open"));
+                m_devStatus->setText(tr("Редактор снапшота уже открыт — окно поднято наверх."));
+            reportDevTools(QStringLiteral("already open snapshot=%1 pid=%2").arg(snapshot).arg(opened.pid));
             return true;
-        }
-        if (probe == berry::EditorProbe::Silent) {
-            // An editor started a moment ago owns the instance but is still
-            // building its window, so it cannot answer yet. That is a start in
-            // progress: a second press must not be read as a stuck editor.
-            const int age = berry::editorOwnerAgeSeconds(instanceRoot, buildTag);
-            if (age >= 0 && age <= 10) {
-                // The press still counts as "bring the window forward": the
-                // editor reads it as soon as its event loop starts.
-                berry::requestEditorRaise(instanceRoot, buildTag);
-                const QString opening = tr("Редактор сборки уже открывается — окно появится через несколько секунд.");
-                if (m_devStatus)
-                    m_devStatus->setText(opening);
-                reportDevTools(QStringLiteral("opening: lock age=%1s").arg(age));
-                return true;
-            }
-            // The editor owns the channel but did not answer within the wait:
-            // it is busy (a packwiz run, a publish) or stuck. A second editor
-            // would fight over the same state file and killing a publishing
-            // editor would cut its push in half, so the request is left for it
-            // to read as soon as its event loop is free again.
-            berry::requestEditorRaise(instanceRoot, buildTag);
-            berry::logEditorStart(QStringLiteral("start left to the open editor: no answer within the wait"));
-            if (m_devStatus)
-                m_devStatus->setText(tr("Редактор сборки занят — окно поднимется, как только он ответит."));
-            reportDevTools(QStringLiteral("busy: raise queued"));
-            return true;
-        }
+        case berry::SnapshotEditorOpen::ReplacedStale:
+            berry::logEditorStart(QStringLiteral("editor of an older build closed: %1").arg(snapshot));
+            reportDevTools(QStringLiteral("stale closed: 1"));
+            break;
+        case berry::SnapshotEditorOpen::Started:
+            break;
     }
 
-    QStringList editorArgs;
-    if (!instanceRoot.isEmpty())
-        editorArgs << QStringLiteral("--instance") << QDir::toNativeSeparators(instanceRoot);
-
-    // Detached: the editor is its own window and survives the launcher. The
-    // working directory is the module folder, so it does not matter where the
-    // launcher itself was started from.
-    qint64 pid = 0;
-    if (!QProcess::startDetached(editor, editorArgs, dir, &pid))
-        return refuse(tr("Не удалось запустить редактор: %1").arg(QDir::toNativeSeparators(editor)));
-
-    const bool gameRunning = m_instance && m_instance->isRunning();
-    if (m_devStatus)
-        m_devStatus->setText(gameRunning ? tr("Редактор сборки открыт отдельным окном модуля. Minecraft "
-                                              "запущен: правки сборки лучше делать после выхода из игры.")
-                                         : tr("Редактор сборки открыт отдельным окном модуля."));
-    reportDevTools(QStringLiteral("started pid=%1 exe=%2 module=%3")
-                       .arg(pid)
-                       .arg(QDir::toNativeSeparators(editor), QDir::toNativeSeparators(dir)));
+    if (m_devStatus) {
+        m_devStatus->setText(m_instance && m_instance->isRunning()
+                                 ? tr("Редактор снапшота «%1» открыт окном Prism. Minecraft запущен: "
+                                      "правки сборки лучше делать после выхода из игры.")
+                                       .arg(snapshot)
+                                 : tr("Редактор снапшота «%1» открыт окном Prism: моды, ресурспаки и "
+                                      "шейдеры ставятся прямо в снапшот.")
+                                       .arg(snapshot));
+    }
+    reportDevTools(QStringLiteral("started pid=%1 snapshot=%2 build=%3 module=%4")
+                       .arg(opened.pid)
+                       .arg(snapshot, QDir::toNativeSeparators(opened.buildRoot), QDir::toNativeSeparators(dir)));
     return true;
 }
 

@@ -1227,6 +1227,18 @@ if(BERRY_SOLO)
         berry/BerryTheme.cpp
         berry/BerryTweaks.h
         berry/BerryTweaks.cpp
+
+        # The build editor is the launcher's own instance window, opened on a
+        # snapshot (berry/BerrySnapshotEditor). Its publishing page is only
+        # reachable from that window, which a player build never opens.
+        berry/BerrySnapshotEditor.h
+        berry/BerrySnapshotEditor.cpp
+        berry/BerryPublishPage.h
+        berry/BerryPublishPage.cpp
+        berry/DevConsole.h
+        berry/DevConsole.cpp
+        berry/devtools/DevToolsHost.h
+        berry/devtools/DevToolsHost.cpp
     )
 endif()
 
