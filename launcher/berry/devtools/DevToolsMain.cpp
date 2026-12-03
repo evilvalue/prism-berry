@@ -263,10 +263,15 @@ int main(int argc, char* argv[])
     // The module's editor takes one optional argument: the snapshot to edit.
     // Without it, the snapshot players and the server get is opened.
     QString snapshot;
+    QString page;
     for (int index = 1; index < argc; ++index) {
         const QString argument = QString::fromLocal8Bit(argv[index]);
         if ((argument == QLatin1String("--snapshot") || argument == QLatin1String("-s")) && index + 1 < argc)
             snapshot = QString::fromLocal8Bit(argv[++index]);
+        // Open the window on one page ("mods", "version", ...): the same
+        // option Prism has for its instance window, forwarded below.
+        else if (argument == QLatin1String("--page") && index + 1 < argc)
+            page = QString::fromLocal8Bit(argv[++index]);
     }
 
     const QString devToolsDir =
@@ -321,6 +326,10 @@ int main(int argc, char* argv[])
     const QByteArray idArgument = kInstanceId.toLocal8Bit();
     std::vector<QByteArray> arguments{ exePath.toLocal8Bit(), QByteArray("--dir"), dirArgument,
                                        QByteArray("--show"), idArgument };
+    if (!page.isEmpty()) {
+        arguments.push_back(QByteArray("--page"));
+        arguments.push_back(page.toLocal8Bit());
+    }
     std::vector<char*> argv2;
     argv2.reserve(arguments.size() + 1);
     for (QByteArray& argument : arguments)

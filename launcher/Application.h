@@ -297,6 +297,8 @@ class Application : public QApplication {
     bool m_liveCheck = false;
     QList<QUrl> m_urlsToImport;
     QString m_instanceIdToShowWindowOf;
+    /// Page id `--page` starts the instance window on ("mods", "version", ...).
+    QString m_instancePageToShowWindowOf;
     bool m_showMainWindow = false;
     std::unique_ptr<QFile> logFile;
     std::unique_ptr<LogModel> logModel;

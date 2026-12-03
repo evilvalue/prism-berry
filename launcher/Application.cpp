@@ -398,7 +398,8 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
           { "alive", "Write a small '" + g_liveCheckFile + "' file after the launcher starts" },
           { "show-window", "Show the main launcher window (useful in combination with --launch)" },
           { { "I", "import" }, "Import instance or resource from specified local path or URL", "url" },
-          { "show", "Opens the window for the specified instance (by instance ID)", "show" } });
+          { "show", "Opens the window for the specified instance (by instance ID)", "show" },
+          { "page", "Opens the instance window on the page with this id (use with --show)", "page" } });
     // Has to be positional for some OS to handle that properly
     parser.addPositionalArgument("URL", "Import the resource(s) at the given URL(s) (same as -I / --import)", "[URL...]");
 
@@ -418,6 +419,7 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
     m_liveCheck = parser.isSet("alive");
 
     m_instanceIdToShowWindowOf = parser.value("show");
+    m_instancePageToShowWindowOf = parser.value("page");
     m_showMainWindow = parser.isSet("show-window");
 
     for (const auto& url : parser.values("import")) {
@@ -1512,8 +1514,9 @@ void Application::performMainStartupAction()
     if (!m_instanceIdToShowWindowOf.isEmpty()) {
         auto* inst = instances()->getInstanceById(m_instanceIdToShowWindowOf);
         if (inst) {
-            qDebug() << "<> Showing window of instance " << m_instanceIdToShowWindowOf;
-            showInstanceWindow(inst);
+            qDebug() << "<> Showing window of instance " << m_instanceIdToShowWindowOf
+                     << "page" << m_instancePageToShowWindowOf;
+            showInstanceWindow(inst, m_instancePageToShowWindowOf);
             return;
         }
     }
