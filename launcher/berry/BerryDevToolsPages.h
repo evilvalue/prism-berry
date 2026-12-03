@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <QString>
+
 #include <functional>
 
 class BasePage;
@@ -32,5 +34,18 @@ void setDevToolsPageFactory(DevToolsPageFactory factory);
 /// A new publishing page for `instance`, or nullptr when no module program
 /// registered one (the launcher's own build).
 BasePage* makeDevToolsPage(MinecraftInstance* instance);
+
+/// Asks the editor to reopen on another snapshot once its window has closed.
+///
+/// The window's pages work on one prepared instance, and that instance's
+/// `minecraft` is a junction to one snapshot's build: switching the build on
+/// the publishing page alone would leave the mods page installing into the
+/// previous snapshot. The editor's main reads this after Prism's event loop
+/// returns and starts the next window, so the new process never races the old
+/// one for the same data folder.
+void requestEditorSnapshot(const QString& snapshot);
+
+/// The snapshot requested above, taken once (empty when none was asked for).
+QString takeEditorSnapshot();
 
 }  // namespace berry

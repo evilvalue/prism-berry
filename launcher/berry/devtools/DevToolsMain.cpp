@@ -33,6 +33,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMessageBox>
+#include <QProcess>
 #include <QThread>
 
 #ifdef Q_OS_WIN
@@ -236,7 +237,7 @@ bool alreadyOpen(const QString& exePath, const QString& tag)
         terminate(running);
         for (int wait = 0; wait < 40 && processAlive(running); ++wait)
             QThread::msleep(50);
-        berry::logEditorStart(QStringLiteral("editor of an older build closed (pid %1)").arg(running));
+        berry::logEditorStart(QStringLiteral("editor of another build or snapshot closed (pid %1)").arg(running));
     }
     return false;
 }
@@ -280,7 +281,11 @@ int main(int argc, char* argv[])
     if (snapshot.isEmpty())
         snapshot = berry::devtools::activeSnapshotName(devToolsDir);
 
-    const QString tag = berry::editorBuildTag(exePath);
+    // The window is prepared for one snapshot: its `minecraft` is a junction to
+    // that snapshot's build. The build tag therefore also carries the snapshot,
+    // so a press for another snapshot replaces the window instead of raising one
+    // that is still bound to the previous build and would take mods there.
+    const QString tag = berry::editorBuildTag(exePath) + QLatin1Char('|') + snapshot;
     if (alreadyOpen(exePath, tag))
         return 0;
 
@@ -322,5 +327,15 @@ int main(int argc, char* argv[])
         argv2.push_back(argument.data());
     argv2.push_back(nullptr);
 
-    return prismLauncherMain(static_cast<int>(arguments.size()), argv2.data());
+    const int result = prismLauncherMain(static_cast<int>(arguments.size()), argv2.data());
+
+    // «Работать с этим» on the snapshot list asks for another build. The window
+    // is closed by now and Prism's data folder is released, so the next editor
+    // starts on its own instead of being taken for a second start of this one.
+    const QString next = berry::takeEditorSnapshot();
+    if (!next.isEmpty() && next != snapshot) {
+        berry::logEditorStart(QStringLiteral("restart on snapshot %1").arg(next));
+        QProcess::startDetached(exePath, { QStringLiteral("--snapshot"), next }, exeDir);
+    }
+    return result;
 }

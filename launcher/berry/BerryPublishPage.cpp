@@ -10,6 +10,7 @@
 #include "BerryPublishPage.h"
 
 #include "BerryDevTools.h"
+#include "BerryDevToolsPages.h"
 #include "BerryShortcuts.h"
 #include "BerryTheme.h"
 #include "DevConsole.h"
@@ -2815,7 +2816,8 @@ void BerryPublishPage::openSnapshots()
 
     auto* hint = new QLabel(tr("Снапшот — это сама сборка, которая уходит игрокам: моды, конфиги, ресурспаки, "
                                "шейдеры, эмоции и оба архива установки, плюс jar-ы для сервера. «Работать с этим» "
-                               "переносит редактор в снапшот: моды и паки ставятся прямо в него. «Опубликовать клиент» "
+                               "перезапускает редактор на этом снапшоте: моды, ресурспаки и шейдеры из каталога "
+                               "ставятся прямо в него. «Опубликовать клиент» "
                                "обновляет пак и архивы у всех игроков, «Опубликовать сервер» заливает jar-ы по SFTP "
                                "из .env."),
                             &dialog);
@@ -2981,6 +2983,18 @@ void BerryPublishPage::openSnapshots()
             return;
         const QString name = row->data(0, Qt::UserRole).toString();
         dialog.accept();
+        // The mods, resource packs and shaders pages write into the instance,
+        // and that instance's `minecraft` is a junction to one snapshot's build.
+        // Selecting a snapshot must therefore move the whole window, not only
+        // this page: the editor reopens on the chosen build and every install
+        // from Prism's catalog lands there. The restart happens in main after
+        // Prism's event loop has returned, so the next window never races this
+        // one for the editor's data folder.
+        if (!m_selfTestMode) {
+            berry::requestEditorSnapshot(name);
+            QCoreApplication::quit();
+            return;
+        }
         // The picker has to show the same build the page now edits.
         if (m_buildPick) {
             const int index = m_buildPick->findData(name);

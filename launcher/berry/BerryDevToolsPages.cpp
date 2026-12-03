@@ -32,4 +32,26 @@ BasePage* makeDevToolsPage(MinecraftInstance* instance)
     return make ? make(instance) : nullptr;
 }
 
+namespace {
+
+QString& pendingSnapshot()
+{
+    static QString snapshot;
+    return snapshot;
+}
+
+}  // namespace
+
+void requestEditorSnapshot(const QString& snapshot)
+{
+    pendingSnapshot() = snapshot;
+}
+
+QString takeEditorSnapshot()
+{
+    const QString snapshot = pendingSnapshot();
+    pendingSnapshot().clear();
+    return snapshot;
+}
+
 }  // namespace berry
