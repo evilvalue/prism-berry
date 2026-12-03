@@ -186,6 +186,57 @@ QString normalisedPath(const QString& path)
     return QDir::cleanPath(QDir::fromNativeSeparators(path)).toLower();
 }
 
+#ifdef Q_OS_WIN
+
+/// Identity of a file on disk (volume and file index).
+///
+/// The module is reachable both in its real folder and through the
+/// `%APPDATA%\BerryTrip\devtools` junction, and Qt's canonical path does not
+/// resolve a junction on Windows. Comparing the file itself is the only check
+/// that sees one binary behind two spellings; without it the running editor was
+/// taken for another program and replaced instead of raised.
+struct FileIdentity {
+    DWORD volume = 0;
+    DWORD indexHigh = 0;
+    DWORD indexLow = 0;
+
+    bool operator==(const FileIdentity& other) const
+    {
+        return volume == other.volume && indexHigh == other.indexHigh && indexLow == other.indexLow;
+    }
+};
+
+bool fileIdentity(const QString& path, FileIdentity* identity)
+{
+    HANDLE handle = CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), 0,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+        return false;
+    BY_HANDLE_FILE_INFORMATION info{};
+    const bool ok = GetFileInformationByHandle(handle, &info) != 0;
+    CloseHandle(handle);
+    if (!ok)
+        return false;
+    identity->volume = info.dwVolumeSerialNumber;
+    identity->indexHigh = info.nFileIndexHigh;
+    identity->indexLow = info.nFileIndexLow;
+    return true;
+}
+
+#endif
+
+bool sameFile(const QString& left, const QString& right)
+{
+#ifdef Q_OS_WIN
+    FileIdentity leftId;
+    FileIdentity rightId;
+    if (fileIdentity(left, &leftId) && fileIdentity(right, &rightId))
+        return leftId == rightId;
+#endif
+    return normalisedPath(left) == normalisedPath(right);
+}
+
 qint64 readPidFile()
 {
     QFile file(editorPidFile());
@@ -223,7 +274,7 @@ bool alreadyOpen(const QString& exePath, const QString& tag)
         return false;
 
     const QString image = processImage(running);
-    const bool ours = normalisedPath(image) == normalisedPath(exePath);
+    const bool ours = sameFile(image, exePath);
     if (ours && readTagFile() == tag) {
         raiseWindow(running);
         berry::logEditorStart(QStringLiteral("raise: редактор уже открыт (pid %1)").arg(running));
