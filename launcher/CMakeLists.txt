@@ -771,6 +771,9 @@ SET(LAUNCHER_SOURCES
     # Application base
     Application.h
     Application.cpp
+    # Prism's startup, shared with the developer module's editor program
+    PrismMain.h
+    PrismMain.cpp
     DataMigrationTask.h
     DataMigrationTask.cpp
     ApplicationMessage.h
@@ -1228,17 +1231,11 @@ if(BERRY_SOLO)
         berry/BerryTweaks.h
         berry/BerryTweaks.cpp
 
-        # The build editor is the launcher's own instance window, opened on a
-        # snapshot (berry/BerrySnapshotEditor). Its publishing page is only
-        # reachable from that window, which a player build never opens.
-        berry/BerrySnapshotEditor.h
-        berry/BerrySnapshotEditor.cpp
-        berry/BerryPublishPage.h
-        berry/BerryPublishPage.cpp
-        berry/DevConsole.h
-        berry/DevConsole.cpp
-        berry/devtools/DevToolsHost.h
-        berry/devtools/DevToolsHost.cpp
+        # The launcher knows about the developer module only by its folder and
+        # its program: this seam lets the module's editor add its publishing
+        # page to Prism's window without the launcher compiling any of it.
+        berry/BerryDevToolsPages.h
+        berry/BerryDevToolsPages.cpp
     )
 endif()
 
@@ -1305,45 +1302,29 @@ target_link_libraries(Launcher_logic
 )
 
 # --- developer module editor (separate executable) ---------------------------
-# The publishing page and the packwiz console are compiled from the same sources
-# the launcher used to ship, but into the module's own binary: players never get
-# the publishing code, and the author does not need the launcher to publish.
+# The editor is Prism's own instance window: the module's program links the
+# launcher library and opens it on a snapshot. Everything publishing-related
+# (the page, the packwiz console) is compiled into this program only, so a
+# player build of the launcher contains no editor and no publishing code.
 if(BERRY_SOLO)
     qt_add_executable(berry-devtools-qt WIN32
         berry/devtools/DevToolsMain.cpp
-        berry/devtools/DevToolsWindow.h
-        berry/devtools/DevToolsWindow.cpp
         berry/devtools/DevToolsHost.h
         berry/devtools/DevToolsHost.cpp
-        berry/devtools/DevToolsSelfTest.h
-        berry/devtools/DevToolsSelfTest.cpp
-        berry/BerryShortcuts.h
         berry/BerryPublishPage.h
         berry/BerryPublishPage.cpp
         berry/DevConsole.h
         berry/DevConsole.cpp
-        berry/BerryTheme.h
-        berry/BerryTheme.cpp
-        berry/BerryDevTools.h
-        berry/BerryDevTools.cpp
     )
     target_include_directories(berry-devtools-qt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    # The editor shows the launcher's version, not one of its own: the module is
-    # built from the same sources and ships with the same release.
-    target_compile_definitions(berry-devtools-qt PRIVATE BERRY_SOLO
-        BERRY_DEVTOOLS_VERSION="${Launcher_VERSION_NAME}")
-    # Network carries the local channel that keeps one editor per instance.
-    target_link_libraries(berry-devtools-qt PRIVATE Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network)
-    qt_add_resources(berry-devtools-qt berry/berry.qrc)
+    # Prism's window, its pages and the launcher's theme come from the library;
+    # this program adds only the module's snapshot host and publishing page.
+    target_compile_definitions(berry-devtools-qt PRIVATE BERRY_SOLO)
+    target_link_libraries(berry-devtools-qt PRIVATE Launcher_logic)
     set_target_properties(berry-devtools-qt PROPERTIES OUTPUT_NAME "berry-devtools-qt")
-
-    # The self-test sends real key presses through Qt Test. The module is only
-    # built into this target, never into the launcher itself.
-    find_package(Qt6 COMPONENTS Test QUIET)
-    if(TARGET Qt${QT_VERSION_MAJOR}::Test)
-        target_compile_definitions(berry-devtools-qt PRIVATE BERRY_HAVE_QTTEST)
-        target_link_libraries(berry-devtools-qt PRIVATE Qt${QT_VERSION_MAJOR}::Test)
-    endif()
+    # Linking the whole launcher library with LTO takes minutes and buys a tool
+    # nothing: the editor is started by hand, not on every player launch.
+    set_target_properties(berry-devtools-qt PROPERTIES INTERPROCEDURAL_OPTIMIZATION FALSE)
 endif()
 
 # MinGW has three main methods of getting WinRT headers:

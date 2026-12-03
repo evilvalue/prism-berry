@@ -9,153 +9,244 @@
 
 // Entry point of the developer module's editor.
 //
-// The editor used to be a page of the launcher build. It is now its own
-// executable compiled from the same sources (BerryPublishPage, DevConsole), so
-// players never ship the publishing code and the author does not need the
-// launcher running to publish the pack.
+// The window is Prism's own instance editor: version, mods with the
+// Modrinth/CurseForge catalog, resource packs, shaders, worlds, servers and
+// settings are the launcher's real pages. What makes them edit a snapshot is
+// the instance this program prepares before Prism starts: a small installation
+// whose `minecraft` is a junction to `<module>/snapshots/<name>/build`.
+//
+// It is one program in the module, not a mode of the launcher: `berrytrip.exe`
+// contains no publishing page, no packwiz console and no editor host. The
+// launcher only starts this file.
+
+#include "PrismMain.h"
 
 #include "berry/BerryDevTools.h"
+#include "berry/BerryDevToolsPages.h"
 #include "berry/BerryPublishPage.h"
-#include "berry/BerryTheme.h"
-#include "berry/DevConsole.h"
 #include "berry/devtools/DevToolsHost.h"
-#include "berry/devtools/DevToolsSelfTest.h"
-#include "berry/devtools/DevToolsWindow.h"
 
-#include <QApplication>
-#include <QCommandLineParser>
+#include "minecraft/MinecraftInstance.h"
+
+#include <QCoreApplication>
 #include <QDir>
-#include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QMessageBox>
-#include <QStyleFactory>
-#include <QTextStream>
 #include <QThread>
-#include <QTimer>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
 #endif
 
-#include <functional>
-#include <memory>
 #include <vector>
-
-// Written by CMake from the launcher's own version, so the module never reports
-// a version the build it came from does not have.
-#ifndef BERRY_DEVTOOLS_VERSION
-#define BERRY_DEVTOOLS_VERSION "dev"
-#endif
 
 namespace {
 
-/// Writes diagnostics to a file: the module is a GUI program with no console,
-/// so a start that fails on a bad instance would otherwise leave no trace.
-void installLogHandler(const QString& path)
+const QString kInstanceId = QStringLiteral("berry-snapshot");
+
+QString editorDataRoot()
 {
-    static QString logPath = path;
-    qInstallMessageHandler([](QtMsgType type, const QMessageLogContext&, const QString& message) {
-        QFile file(logPath);
-        if (!file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text))
-            return;
-        const char* level = type == QtWarningMsg   ? "warning: "
-                            : type == QtCriticalMsg ? "critical: "
-                            : type == QtFatalMsg    ? "fatal: "
-                                                    : "info: ";
-        QTextStream stream(&file);
-        stream << QDateTime::currentDateTime().toString(Qt::ISODate) << ' ' << level << message << '\n';
-    });
+    return QDir(berry::devToolsDataRoot()).filePath(QStringLiteral("devtools-editor"));
 }
 
-struct ShotQueue {
-    std::vector<std::function<void()>> steps;
-    int index = 0;
-};
-
-ShotQueue& shotQueue()
+QString editorPidFile()
 {
-    static ShotQueue queue;
-    return queue;
+    return QDir(editorDataRoot()).filePath(QStringLiteral("editor.pid"));
 }
 
-void runNextShot(ShotQueue* queue)
+QString editorTagFile()
 {
-    if (queue->index >= static_cast<int>(queue->steps.size())) {
-        QCoreApplication::quit();
-        return;
-    }
-    queue->steps[queue->index++]();
-    QTimer::singleShot(260, qApp, [queue] { runNextShot(queue); });
+    return QDir(editorDataRoot()).filePath(QStringLiteral("editor-build.txt"));
 }
 
-/// Review hook: every area of the editor is rendered into `dir`, then the
-/// program exits. Same screens the author sees, no mouse involved.
-void captureShots(berry::DevToolsWindow* window, berry::BerryPublishPage* page, const QString& dir,
-                  const QString& devToolsDir, const QString& packRoot)
-{
-    QDir().mkpath(dir);
-
-    ShotQueue& queue = shotQueue();
-    queue.steps.clear();
-    queue.index = 0;
-
-    const QStringList tabs{ QStringLiteral("tab-1-Файлы.png"), QStringLiteral("tab-2-Клиентские.png"),
-                            QStringLiteral("tab-3-Предпросмотр.png"), QStringLiteral("tab-4-Публикации.png"),
-                            QStringLiteral("tab-5-Сервер.png") };
-    for (int index = 0; index < tabs.size(); ++index) {
-        const QString name = tabs.at(index);
-        queue.steps.push_back([window, page, dir, index, name] {
-            page->showTab(index);
-            QApplication::processEvents();
-            window->grab().save(QDir(dir).filePath(name));
-        });
-    }
-
-    queue.steps.push_back([page, dir] { page->captureBackups(QDir(dir).filePath(QStringLiteral("dialog-backups.png"))); });
-
-    // The help is generated from the same table the shortcuts are bound from,
-    // so the snapshot also proves the two cannot disagree.
-    queue.steps.push_back(
-        [window, dir] { window->captureShortcuts(QDir(dir).filePath(QStringLiteral("dialog-shortcuts.png"))); });
-
-    queue.steps.push_back([dir, devToolsDir, packRoot] {
-        berry::DevConsole console(devToolsDir, packRoot);
-        console.show();
-        QApplication::processEvents();
-        console.grab().save(QDir(dir).filePath(QStringLiteral("dialog-console.png")));
-        console.close();
-    });
-
-    QTimer::singleShot(700, qApp, [] { runNextShot(&shotQueue()); });
-}
-
-/// Brings the editor window forward from minimized, from behind other windows
-/// or from another desktop, and takes the focus where Windows allows it.
-void bringEditorForward(berry::DevToolsWindow* window)
-{
-    if (!window)
-        return;
-    if (window->isMinimized())
-        window->showNormal();
-    else
-        window->show();
-    window->raise();
-    window->activateWindow();
 #ifdef Q_OS_WIN
-    auto* handle = reinterpret_cast<HWND>(window->winId());
+
+bool processAlive(qint64 pid)
+{
+    if (pid <= 0)
+        return false;
+    HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    if (!handle)
+        return false;
+    DWORD code = 0;
+    const bool alive = GetExitCodeProcess(handle, &code) && code == STILL_ACTIVE;
+    CloseHandle(handle);
+    return alive;
+}
+
+QString processImage(qint64 pid)
+{
+    if (pid <= 0)
+        return QString();
+    HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    if (!handle)
+        return QString();
+    wchar_t buffer[MAX_PATH * 4];
+    DWORD size = sizeof(buffer) / sizeof(buffer[0]);
+    QString image;
+    if (QueryFullProcessImageNameW(handle, 0, buffer, &size))
+        image = QString::fromWCharArray(buffer, static_cast<int>(size));
+    CloseHandle(handle);
+    return image;
+}
+
+bool terminate(qint64 pid)
+{
+    if (pid <= 0)
+        return false;
+    HANDLE handle = OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid));
+    if (!handle)
+        return false;
+    const bool ok = TerminateProcess(handle, 1);
+    CloseHandle(handle);
+    return ok;
+}
+
+void raiseWindow(qint64 pid)
+{
+    struct Finder {
+        DWORD pid;
+        HWND found = nullptr;
+    } finder{ static_cast<DWORD>(pid) };
+
+    EnumWindows(
+        [](HWND window, LPARAM param) -> BOOL {
+            auto* finder = reinterpret_cast<Finder*>(param);
+            DWORD owner = 0;
+            GetWindowThreadProcessId(window, &owner);
+            if (owner != finder->pid)
+                return TRUE;
+            if (GetWindow(window, GW_OWNER) != nullptr)
+                return TRUE;
+            if (!IsWindowVisible(window))
+                return TRUE;
+            finder->found = window;
+            return FALSE;
+        },
+        reinterpret_cast<LPARAM>(&finder));
+
+    if (!finder.found)
+        return;
+    if (IsIconic(finder.found))
+        ShowWindow(finder.found, SW_RESTORE);
+
+    // Windows only lets the foreground process move focus. The press may come
+    // from the launcher, which is not in front, so attach to the foreground
+    // thread for this one call — otherwise the window is raised behind and the
+    // press looks like it did nothing.
     const HWND foreground = GetForegroundWindow();
     const DWORD foregroundThread = foreground ? GetWindowThreadProcessId(foreground, nullptr) : 0;
     const DWORD self = GetCurrentThreadId();
-    // Windows only lets the foreground process move focus. Attaching to its
-    // input queue for this one call is the documented way for an application
-    // that was asked to come forward to actually reach the front.
     const bool attached = foregroundThread != 0 && foregroundThread != self &&
                           AttachThreadInput(self, foregroundThread, TRUE);
-    BringWindowToTop(handle);
-    SetForegroundWindow(handle);
+    BringWindowToTop(finder.found);
+    SetForegroundWindow(finder.found);
     if (attached)
         AttachThreadInput(self, foregroundThread, FALSE);
+}
+
+QString executableDir(const QString& argv0)
+{
+    wchar_t buffer[MAX_PATH * 4];
+    const DWORD size = GetModuleFileNameW(nullptr, buffer, static_cast<DWORD>(sizeof(buffer) / sizeof(buffer[0])));
+    if (size > 0)
+        return QFileInfo(QString::fromWCharArray(buffer, static_cast<int>(size))).absolutePath();
+    return QFileInfo(argv0).absolutePath();
+}
+
+#else
+
+bool processAlive(qint64 pid)
+{
+    return pid > 0 && QFileInfo::exists(QStringLiteral("/proc/%1").arg(pid));
+}
+QString processImage(qint64)
+{
+    return QString();
+}
+bool terminate(qint64)
+{
+    return false;
+}
+void raiseWindow(qint64) {}
+QString executableDir(const QString& argv0)
+{
+    return QFileInfo(argv0).absolutePath();
+}
+
+#endif
+
+/// Qt hands out forward slashes where WinAPI hands out backslashes, so two
+/// spellings of one binary must compare equal before a process is judged
+/// "this editor" or "another program".
+QString normalisedPath(const QString& path)
+{
+    return QDir::cleanPath(QDir::fromNativeSeparators(path)).toLower();
+}
+
+qint64 readPidFile()
+{
+    QFile file(editorPidFile());
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return 0;
+    return QString::fromUtf8(file.readAll()).trimmed().toLongLong();
+}
+
+QString readTagFile()
+{
+    QFile file(editorTagFile());
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return QString();
+    return QString::fromUtf8(file.readAll()).trimmed();
+}
+
+void writePidFile(qint64 pid, const QString& tag)
+{
+    QDir().mkpath(editorDataRoot());
+    QFile file(editorPidFile());
+    if (file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
+        file.write(QByteArray::number(pid));
+    QFile tagFile(editorTagFile());
+    if (tagFile.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
+        tagFile.write(tag.toUtf8());
+}
+
+/// True when the editor is already open and has been brought forward: nothing
+/// else to start. A window of an older build of this program is closed first,
+/// so the press always ends in the interface that is on disk.
+bool alreadyOpen(const QString& exePath, const QString& tag)
+{
+    const qint64 running = readPidFile();
+    if (running <= 0 || !processAlive(running))
+        return false;
+
+    const QString image = processImage(running);
+    const bool ours = normalisedPath(image) == normalisedPath(exePath);
+    if (ours && readTagFile() == tag) {
+        raiseWindow(running);
+        berry::logEditorStart(QStringLiteral("raise: редактор уже открыт (pid %1)").arg(running));
+        return true;
+    }
+    // A window left by an older build of this program shows an interface that
+    // no longer exists; its instance may point at another snapshot. Close it
+    // before preparing this one. Only this program's own image is ever closed:
+    // a berrytrip.exe pid in a stale file is somebody's launcher, not ours.
+    if (ours || normalisedPath(image).endsWith(QStringLiteral("berry-devtools-qt.exe"))) {
+        terminate(running);
+        for (int wait = 0; wait < 40 && processAlive(running); ++wait)
+            QThread::msleep(50);
+        berry::logEditorStart(QStringLiteral("editor of an older build closed (pid %1)").arg(running));
+    }
+    return false;
+}
+
+void showFailure(const QString& text)
+{
+#ifdef Q_OS_WIN
+    MessageBoxW(nullptr, text.toStdWString().c_str(), L"Редактор сборки", MB_OK | MB_ICONERROR);
+#else
+    qCritical("%s", qUtf8Printable(text));
 #endif
 }
 
@@ -163,159 +254,73 @@ void bringEditorForward(berry::DevToolsWindow* window)
 
 int main(int argc, char* argv[])
 {
-    // The launcher picks Fusion before its Application exists; the module has no
-    // Application, so it does it here and then applies the same theme.
-    QApplication::setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
-    QApplication app(argc, argv);
-    QCoreApplication::setApplicationName(QStringLiteral("berry-devtools"));
-    QCoreApplication::setApplicationVersion(QStringLiteral(BERRY_DEVTOOLS_VERSION));
-    QApplication::setApplicationDisplayName(QStringLiteral("BerryTrip — редактор сборки"));
+    // Prism's own startup (style, Application, resources, event loop) lives in
+    // PrismMain.cpp; both programs built from these sources call it.
+    const QString exePath = QFileInfo(QString::fromLocal8Bit(argv[0])).absoluteFilePath();
+    const QString exeDir = executableDir(QString::fromLocal8Bit(argv[0]));
 
-    QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("BerryTrip build editor (developer module)"));
-    parser.addHelpOption();
-    const QCommandLineOption instanceOption(QStringLiteral("instance"),
-                                            QStringLiteral("Instance folder (overrides INSTANCE_DIR)"),
-                                            QStringLiteral("folder"));
-    const QCommandLineOption shotOption(QStringLiteral("shot"),
-                                        QStringLiteral("Render every tab to PNG in <folder> and exit"),
-                                        QStringLiteral("folder"));
-    const QCommandLineOption selfTestOption(QStringLiteral("self-test"),
-                                            QStringLiteral("Send every shortcut and menu item, write <folder>/selftest.log and exit"),
-                                            QStringLiteral("folder"));
-    const QCommandLineOption opsOption(
-        QStringLiteral("ops"),
-        QStringLiteral("Run build operations without dialogs (ACTION|ARG|…), log the result and exit"),
-        QStringLiteral("spec"));
-    parser.addOption(instanceOption);
-    parser.addOption(shotOption);
-    parser.addOption(selfTestOption);
-    parser.addOption(opsOption);
-    parser.process(app);
-
-    berry::theme::init();
-    berry::theme::applyApplication();
-
-    const QString devToolsDir = berry::findDevToolsDir(berry::devtools::dataRoot(), QCoreApplication::applicationDirPath(),
-                                                       berry::devToolsOverrideDir());
-    const QString shotDir = parser.value(shotOption);
-    const QString selfTestDir = parser.value(selfTestOption);
-    const QStringList ops = parser.values(opsOption);
-    // Screen, behaviour and operation runs are not "the editor a developer
-    // works in": they take no channel, so a normal editor can stay open.
-    const bool review = !shotDir.isEmpty() || !selfTestDir.isEmpty() || !ops.isEmpty();
-    const QString logPath = shotDir.isEmpty()
-                                ? QDir(berry::devtools::dataRoot()).filePath(QStringLiteral("berry-devtools.log"))
-                                : QDir(shotDir).filePath(QStringLiteral("qt.log"));
-    QDir().mkpath(QFileInfo(logPath).absolutePath());
-    installLogHandler(logPath);
-
-    // A first line on disk, not through Qt's logging: a start that dies early
-    // (no instance, wrong folder) must still leave a trace to look at.
-    {
-        QFile file(logPath);
-        if (file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
-            QTextStream stream(&file);
-            stream << QDateTime::currentDateTime().toString(Qt::ISODate) << " start module=" << devToolsDir
-                   << " instance=" << parser.value(instanceOption) << '\n';
-        }
+    // The module's editor takes one optional argument: the snapshot to edit.
+    // Without it, the snapshot players and the server get is opened.
+    QString snapshot;
+    for (int index = 1; index < argc; ++index) {
+        const QString argument = QString::fromLocal8Bit(argv[index]);
+        if ((argument == QLatin1String("--snapshot") || argument == QLatin1String("-s")) && index + 1 < argc)
+            snapshot = QString::fromLocal8Bit(argv[++index]);
     }
 
-    QString instanceRoot = parser.value(instanceOption);
-    if (instanceRoot.isEmpty())
-        instanceRoot = berry::devtools::expandPathVars(
-            berry::devtools::envValue(devToolsDir, QStringLiteral("INSTANCE_DIR")));
-    if (instanceRoot.isEmpty()) {
-        qCritical("Нет инстанса: передай --instance или заполни INSTANCE_DIR в .env модуля.");
-        QMessageBox::critical(nullptr, QObject::tr("Редактор сборки"),
-                              QObject::tr("Не указан инстанс.\nОткрой редактор из карточки «Сборка» в лаунчере "
-                                          "или заполни INSTANCE_DIR в .env модуля разработчика."));
+    const QString devToolsDir =
+        berry::findDevToolsDir(berry::devToolsDataRoot(), exeDir, exeDir);
+    if (devToolsDir.isEmpty()) {
+        showFailure(QStringLiteral("Рядом с редактором нет модуля разработчика (push.ps1).\n"
+                                   "Папка: %1")
+                        .arg(QDir::toNativeSeparators(exeDir)));
         return 2;
     }
-    if (!QFileInfo::exists(instanceRoot)) {
-        qCritical("Инстанс не найден: %s", qUtf8Printable(instanceRoot));
-        QMessageBox::critical(nullptr, QObject::tr("Редактор сборки"),
-                              QObject::tr("Инстанс не найден:\n%1").arg(QDir::toNativeSeparators(instanceRoot)));
+
+    if (snapshot.isEmpty())
+        snapshot = berry::devtools::activeSnapshotName(devToolsDir);
+
+    const QString tag = berry::editorBuildTag(exePath);
+    if (alreadyOpen(exePath, tag))
+        return 0;
+
+    const berry::devtools::SnapshotTarget target =
+        berry::devtools::prepareSnapshotInstance(devToolsDir, snapshot);
+    if (!target.ok()) {
+        showFailure(target.error);
+        berry::logEditorStart(QStringLiteral("editor failed: ") + target.error);
         return 3;
     }
 
-    // One editor per instance, claimed before any page is built: two starts in
-    // the same moment cannot both end up with a window, and the one that loses
-    // leaves without touching a state file.
-    // One channel per editor build (see editorBuildTag): a window of an older
-    // build cannot answer this one, so this launcher press reaches this build.
-    const QString buildTag = berry::editorBuildTag(QCoreApplication::applicationFilePath());
+    writePidFile(QCoreApplication::applicationPid(), tag);
 
-    berry::DevToolsWindow* window = nullptr;
-    std::unique_ptr<berry::EditorChannel> channel;
-    if (!review) {
-        channel = std::make_unique<berry::EditorChannel>(instanceRoot, buildTag, [&window] {
-            qInfo("raise: другой запуск попросил окно вперёд");
-            bringEditorForward(window);
-        });
-        bool claimed = false;
-        for (int attempt = 0; attempt < 8 && !claimed; ++attempt) {
-            claimed = channel->claim();
-            if (claimed)
-                break;
-            // The editor that won the race may still be building its window; it
-            // answers as soon as its event loop runs.
-            if (berry::askRunningEditor(instanceRoot, buildTag, 300) == berry::EditorProbe::Raised) {
-                qInfo("редактор этого инстанса уже открыт: попросил его окно выйти вперёд");
-                return 0;
-            }
-            QThread::msleep(100);
-        }
-        if (!claimed)
-            qWarning("инстанс занят, но никто не ответил: окно открыто без канала");
-    }
+    // Prism's page provider adds the publishing page only when the window was
+    // opened on a snapshot, and only if a program registered the factory: the
+    // launcher never does, so a player build cannot reach publishing.
+    qputenv("BERRY_DEVTOOLS_SNAPSHOT", target.buildRoot.toUtf8());
+    qputenv("BERRY_DEVTOOLS_SNAPSHOT_NAME", snapshot.toUtf8());
+    qputenv("BERRY_DEVTOOLS_DIR", QDir::fromNativeSeparators(devToolsDir).toUtf8());
+    berry::setDevToolsPageFactory([target](MinecraftInstance*) -> BasePage* {
+        return new berry::BerryPublishPage(new berry::devtools::Instance(target.instanceRoot));
+    });
 
-    auto* instance = new berry::devtools::Instance(instanceRoot);
-    auto* page = new berry::BerryPublishPage(instance);
-    page->opened();
+    berry::logEditorStart(QStringLiteral("start module=%1 snapshot=%2 build=%3 pid=%4")
+                              .arg(QDir::toNativeSeparators(devToolsDir), snapshot,
+                                   QDir::toNativeSeparators(target.buildRoot))
+                              .arg(QCoreApplication::applicationPid()));
 
-    window = new berry::DevToolsWindow(page);
-    if (ops.isEmpty())
-        window->show();
-    // What the window opened with: the launcher hands over an instance, and the
-    // page picks the build from there. One line on disk is what a real start
-    // from the launcher can be checked against.
-    qInfo("editor build=%s root=%s", qUtf8Printable(page->workingBuild()),
-          qUtf8Printable(page->buildRoot()));
+    // Prism opens the instance window by id from its own data folder; the
+    // editor's data folder is separate from the launcher's so two Prism
+    // programs never share settings or instances.
+    const QByteArray dirArgument = QDir::toNativeSeparators(editorDataRoot()).toLocal8Bit();
+    const QByteArray idArgument = kInstanceId.toLocal8Bit();
+    std::vector<QByteArray> arguments{ exePath.toLocal8Bit(), QByteArray("--dir"), dirArgument,
+                                       QByteArray("--show"), idArgument };
+    std::vector<char*> argv2;
+    argv2.reserve(arguments.size() + 1);
+    for (QByteArray& argument : arguments)
+        argv2.push_back(argument.data());
+    argv2.push_back(nullptr);
 
-    // Operation run: the same functions the dialogs call, without a dialog, so
-    // a real edit can be exercised and read back from the log.
-    if (!ops.isEmpty()) {
-        int code = 0;
-        for (const QString& spec : ops) {
-            const QString result = page->reviewOperation(spec);
-            qInfo("ops %s -> %s", qUtf8Printable(spec),
-                  result.isEmpty() ? "OK" : qUtf8Printable(QStringLiteral("FAIL: ") + result));
-            if (!result.isEmpty())
-                code = 1;
-        }
-        const QString output = page->scriptLog();
-        if (!output.isEmpty())
-            qInfo("ops script log:\n%s", qUtf8Printable(output));
-        delete window;
-        delete instance;
-        return code;
-    }
-
-    if (!shotDir.isEmpty())
-        captureShots(window, page, shotDir, devToolsDir, page->packRoot());
-
-    // Behaviour run: every key and menu item actually reaches its handler.
-    // Publishing, uploading, stopping and opening are recorded, not done.
-    if (!selfTestDir.isEmpty()) {
-        const int result = berry::devtools::runSelfTest(page, window, selfTestDir);
-        delete window;
-        delete instance;
-        return result;
-    }
-
-    const int code = app.exec();
-    delete window;
-    delete instance;
-    return code;
+    return prismLauncherMain(static_cast<int>(arguments.size()), argv2.data());
 }

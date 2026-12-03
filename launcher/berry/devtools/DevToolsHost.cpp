@@ -14,8 +14,16 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QStringList>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 
 namespace berry {
 namespace devtools {
@@ -97,6 +105,128 @@ QString envValue(const QString& dir, const QString& key)
         return value;
     }
     return QString();
+}
+
+namespace {
+
+QString snapshotRoot(const QString& devToolsDir, const QString& name)
+{
+    return QDir(QDir(devToolsDir).filePath(QStringLiteral("snapshots"))).filePath(name);
+}
+
+bool copyFile(const QString& from, const QString& to)
+{
+    QFile::remove(to);
+    return QFile::copy(from, to);
+}
+
+/// Removes the `minecraft` entry of the editor instance. A junction must be
+/// removed as a directory entry, never followed: deleting through it would
+/// delete the snapshot the editor is showing.
+void removeMinecraftLink(const QString& path)
+{
+    if (!QFileInfo::exists(path))
+        return;
+#ifdef Q_OS_WIN
+    QProcess::execute(QStringLiteral("cmd"),
+                      { QStringLiteral("/c"), QStringLiteral("rmdir"), QDir::toNativeSeparators(path) });
+#else
+    QFile::remove(path);
+#endif
+}
+
+bool createMinecraftLink(const QString& link, const QString& target)
+{
+#ifdef Q_OS_WIN
+    const int code = QProcess::execute(QStringLiteral("cmd"),
+                                       { QStringLiteral("/c"), QStringLiteral("mklink"), QStringLiteral("/J"),
+                                         QDir::toNativeSeparators(link), QDir::toNativeSeparators(target) });
+    return code == 0 && QFileInfo::exists(link);
+#else
+    return QFile::link(target, link);
+#endif
+}
+
+}  // namespace
+
+QString activeSnapshotName(const QString& devToolsDir)
+{
+    if (devToolsDir.isEmpty())
+        return QString();
+    const QString folder = QDir(devToolsDir).filePath(QStringLiteral("snapshots"));
+    QFile file(QDir(folder).filePath(QStringLiteral("active.json")));
+    if (!file.open(QIODevice::ReadOnly))
+        return QString();
+    const auto json = QJsonDocument::fromJson(file.readAll());
+    const QString name = json.object().value(QStringLiteral("name")).toString();
+    if (name.isEmpty() || !QFileInfo::exists(QDir(folder).filePath(name + QStringLiteral("/manifest.json"))))
+        return QString();
+    return name;
+}
+
+SnapshotTarget prepareSnapshotInstance(const QString& devToolsDir, const QString& snapshot)
+{
+    SnapshotTarget target;
+    target.snapshot = snapshot;
+    if (devToolsDir.isEmpty()) {
+        target.error = QStringLiteral("Модуль разработчика не установлен.");
+        return target;
+    }
+    if (snapshot.isEmpty()) {
+        target.error = QStringLiteral("В модуле нет снапшота сборки: сделай снимок в «Сборка → Снапшоты сборки».");
+        return target;
+    }
+
+    const QString source = snapshotRoot(devToolsDir, snapshot);
+    const QString build = QDir(source).filePath(QStringLiteral("build"));
+    const QString meta = QDir(source).filePath(QStringLiteral("instance"));
+    if (!QFileInfo::exists(QDir(build).filePath(QStringLiteral("mods"))) &&
+        !QFileInfo::exists(QDir(build).filePath(QStringLiteral("pack.toml")))) {
+        target.error = QStringLiteral("Снапшот «%1» не содержит папки build.").arg(snapshot);
+        return target;
+    }
+    if (!QFileInfo::exists(QDir(meta).filePath(QStringLiteral("instance.cfg"))) ||
+        !QFileInfo::exists(QDir(meta).filePath(QStringLiteral("mmc-pack.json")))) {
+        target.error = QStringLiteral("В снапшоте «%1» нет instance.cfg/mmc-pack.json: пересоздай снимок.").arg(snapshot);
+        return target;
+    }
+
+    // The editor's own instance: the snapshot's install metadata plus a link to
+    // the build the pages work on.
+    const QString instanceRoot = QDir(dataRoot()).filePath(QStringLiteral("devtools-editor/instances/berry-snapshot"));
+    QDir().mkpath(instanceRoot);
+    if (!copyFile(QDir(meta).filePath(QStringLiteral("instance.cfg")),
+                  QDir(instanceRoot).filePath(QStringLiteral("instance.cfg"))) ||
+        !copyFile(QDir(meta).filePath(QStringLiteral("mmc-pack.json")),
+                  QDir(instanceRoot).filePath(QStringLiteral("mmc-pack.json")))) {
+        target.error = QStringLiteral("Не удалось скопировать instance.cfg/mmc-pack.json из снапшота «%1».").arg(snapshot);
+        return target;
+    }
+    for (const QString& name : { QStringLiteral("icon.png"), QStringLiteral("README.txt") }) {
+        const QString from = QDir(meta).filePath(name);
+        if (QFileInfo::exists(from))
+            copyFile(from, QDir(instanceRoot).filePath(name));
+    }
+
+    // The window titles itself after the instance name, so name it after the
+    // build being edited instead of the player instance it came from.
+    {
+        QSettings settings(QDir(instanceRoot).filePath(QStringLiteral("instance.cfg")), QSettings::IniFormat);
+        settings.setValue(QStringLiteral("name"), QStringLiteral("Сборка %1").arg(snapshot));
+        settings.sync();
+    }
+
+    const QString link = QDir(instanceRoot).filePath(QStringLiteral("minecraft"));
+    removeMinecraftLink(link);
+    if (!createMinecraftLink(link, build)) {
+        target.error = QStringLiteral("Не удалось связать папку сборки снапшота с редактором: %1")
+                           .arg(QDir::toNativeSeparators(link));
+        return target;
+    }
+
+    target.instanceRoot = instanceRoot;
+    target.buildRoot = QDir::fromNativeSeparators(build);
+    return target;
 }
 
 Instance::Instance(const QString& root)

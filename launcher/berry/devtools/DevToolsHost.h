@@ -52,5 +52,30 @@ private:
     QString m_root;
 };
 
+/// Name of the snapshot players and the server get, from
+/// `<module>/snapshots/active.json`; empty when the module has none.
+QString activeSnapshotName(const QString& devToolsDir);
+
+/// What the editor's own instance was prepared from.
+struct SnapshotTarget {
+    QString instanceRoot;
+    QString buildRoot;
+    QString snapshot;
+    /// Empty when the instance is ready; otherwise the developer's message.
+    QString error;
+
+    bool ok() const { return error.isEmpty(); }
+};
+
+/// Builds the editor's instance from one snapshot.
+///
+/// The editor is Prism's own InstanceWindow, and its pages work on
+/// `<instanceRoot>/minecraft`. That folder is a junction to
+/// `<module>/snapshots/<name>/build`, so mods and resource packs installed from
+/// Prism's catalog land in the snapshot, not in the player's instance. The
+/// snapshot's instance.cfg/mmc-pack.json are copied so Prism recognises the
+/// folder as an installation and titles the window after the build.
+SnapshotTarget prepareSnapshotInstance(const QString& devToolsDir, const QString& snapshot);
+
 }  // namespace devtools
 }  // namespace berry

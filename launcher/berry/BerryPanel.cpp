@@ -95,7 +95,6 @@
 #include "berry/BerryPackSync.h"
 #include "berry/BerryPing.h"
 #include "berry/BerryServers.h"
-#include "berry/BerrySnapshotEditor.h"
 #include "berry/BerrySkin.h"
 #include "berry/BerrySkin3D.h"
 #include "berry/BerryTheme.h"
@@ -1234,43 +1233,34 @@ bool Panel::launchDevTools()
     const QString canonical = QFileInfo(found).canonicalFilePath();
     const QString dir = canonical.isEmpty() ? found : canonical;
 
-    // The editor is the launcher's own Prism instance window. Its pages -
-    // version, mods with the Modrinth/CurseForge catalog, resource packs,
-    // shaders, worlds, servers and settings - are the real Prism pages; they
-    // work on the snapshot's build because that is the instance they are given.
-    const QString snapshot = berry::activeSnapshotName(dir);
-    if (snapshot.isEmpty())
-        return refuse(tr("В модуле нет снапшота сборки: сделай снимок в «Сборка → Снапшоты сборки»."));
+    // The editor is the module's own program and the launcher only starts it.
+    // Its window is Prism's instance editor opened on the active snapshot, so
+    // mods, resource packs and shaders from the catalog land in the snapshot;
+    // the publishing page is compiled into that program, never into the
+    // launcher. The module raises or replaces an already open window itself.
+    const QString editor = QDir(dir).filePath(QStringLiteral("berry-devtools-qt.exe"));
+    if (!QFileInfo(editor).isFile())
+        return refuse(tr("В папке модуля нет berry-devtools-qt.exe: %1")
+                          .arg(QDir::toNativeSeparators(dir)));
 
-    const berry::SnapshotEditorOpen opened = berry::openSnapshotEditor(dir, snapshot);
-    switch (opened.status) {
-        case berry::SnapshotEditorOpen::Failed:
-            return refuse(opened.detail);
-        case berry::SnapshotEditorOpen::Raised:
-            if (m_devStatus)
-                m_devStatus->setText(tr("Редактор снапшота уже открыт — окно поднято наверх."));
-            reportDevTools(QStringLiteral("already open snapshot=%1 pid=%2").arg(snapshot).arg(opened.pid));
-            return true;
-        case berry::SnapshotEditorOpen::ReplacedStale:
-            berry::logEditorStart(QStringLiteral("editor of an older build closed: %1").arg(snapshot));
-            reportDevTools(QStringLiteral("stale closed: 1"));
-            break;
-        case berry::SnapshotEditorOpen::Started:
-            break;
-    }
+    QProcess process;
+    process.setProgram(editor);
+    process.setWorkingDirectory(dir);
+    qint64 pid = 0;
+    if (!process.startDetached(&pid))
+        return refuse(tr("Не удалось запустить редактор сборки: %1")
+                          .arg(QDir::toNativeSeparators(editor)));
 
     if (m_devStatus) {
         m_devStatus->setText(m_instance && m_instance->isRunning()
-                                 ? tr("Редактор снапшота «%1» открыт окном Prism. Minecraft запущен: "
-                                      "правки сборки лучше делать после выхода из игры.")
-                                       .arg(snapshot)
-                                 : tr("Редактор снапшота «%1» открыт окном Prism: моды, ресурспаки и "
-                                      "шейдеры ставятся прямо в снапшот.")
-                                       .arg(snapshot));
+                                 ? tr("Редактор сборки открыт. Minecraft запущен: правки сборки "
+                                      "лучше делать после выхода из игры.")
+                                 : tr("Редактор сборки открыт: моды, ресурспаки и шейдеры ставятся "
+                                      "прямо в снапшот."));
     }
-    reportDevTools(QStringLiteral("started pid=%1 snapshot=%2 build=%3 module=%4")
-                       .arg(opened.pid)
-                       .arg(snapshot, QDir::toNativeSeparators(opened.buildRoot), QDir::toNativeSeparators(dir)));
+    reportDevTools(QStringLiteral("started pid=%1 module=%2 editor=%3")
+                       .arg(pid)
+                       .arg(QDir::toNativeSeparators(dir), QDir::toNativeSeparators(editor)));
     return true;
 }
 
