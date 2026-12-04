@@ -69,43 +69,6 @@ class VersionBasicModel : public QIdentityProxyModel {
     }
 };
 
-class AllVersionProxyModel : public QSortFilterProxyModel {
-    Q_OBJECT
-
-   public:
-    explicit AllVersionProxyModel(QObject* parent = nullptr) : QSortFilterProxyModel(parent) {}
-
-    int rowCount(const QModelIndex& parent = QModelIndex()) const override { return QSortFilterProxyModel::rowCount(parent) + 1; }
-
-    QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override
-    {
-        if (!index.isValid()) {
-            return {};
-        }
-
-        if (index.row() == 0) {
-            if (role == Qt::DisplayRole) {
-                return tr("All Versions");
-            }
-            if (role == Qt::UserRole) {
-                return "all";
-            }
-            return {};
-        }
-
-        QModelIndex newIndex = QSortFilterProxyModel::index(index.row() - 1, index.column());
-        return QSortFilterProxyModel::data(newIndex, role);
-    }
-
-    Qt::ItemFlags flags(const QModelIndex& index) const override
-    {
-        if (index.row() == 0) {
-            return Qt::ItemIsSelectable | Qt::ItemIsEnabled;
-        }
-        return QSortFilterProxyModel::flags(index);
-    }
-};
-
 }  // namespace
 ModFilterWidget* ModFilterWidget::create(MinecraftInstance* instance, bool extended)
 {
@@ -119,10 +82,9 @@ ModFilterWidget::ModFilterWidget(MinecraftInstance* instance, bool extended)
 
     m_versionsProxy->setFilter(BaseVersionList::TypeRole, Filters::equals("release"));
 
-    QAbstractProxyModel* proxy = new VersionBasicModel(this);
-    proxy->setSourceModel(m_versionsProxy);
-
     if (extended) {
+        auto* proxy = new VersionBasicModel(this);
+        proxy->setSourceModel(m_versionsProxy);
         if (!m_instance) {
             m_ui->environmentGroup->hide();
         }
@@ -131,10 +93,9 @@ ModFilterWidget::ModFilterWidget(MinecraftInstance* instance, bool extended)
         m_ui->versions->setDefaultText(tr("All Versions"));
         m_ui->version->hide();
     } else {
-        auto* allVersions = new AllVersionProxyModel(this);
-        allVersions->setSourceModel(proxy);
-        proxy = allVersions;
-        m_ui->version->setModel(proxy);
+        // Qt 6.8 crashes inside QComboBox while a proxy model it shows is
+        // reset, so this box is filled with plain items (refreshVersionBox).
+        m_versionBoxUsesItems = true;
         m_ui->versions->hide();
         m_ui->showAllVersions->hide();
         m_ui->environmentGroup->hide();
@@ -212,6 +173,12 @@ ModFilterWidget::~ModFilterWidget()
 
 void ModFilterWidget::loadVersionList()
 {
+    if (m_versionBoxUsesItems) {
+        connect(m_versionsProxy, &QAbstractItemModel::modelReset, this, &ModFilterWidget::refreshVersionBox);
+        connect(m_versionsProxy, &QAbstractItemModel::rowsInserted, this, &ModFilterWidget::refreshVersionBox);
+        connect(m_versionsProxy, &QAbstractItemModel::rowsRemoved, this, &ModFilterWidget::refreshVersionBox);
+    }
+
     m_versionList = APPLICATION->metadataIndex()->get("net.minecraft");
     if (!m_versionList->isLoaded()) {
         auto task = m_versionList->getLoadTask();
@@ -220,7 +187,11 @@ void ModFilterWidget::loadVersionList()
             m_ui->versions->setEnabled(false);
             m_ui->showAllVersions->setEnabled(false);
         });
-        connect(task.get(), &Task::finished, this, [this] { m_versionsProxy->setSourceModel(m_versionList.get()); });
+        connect(task.get(), &Task::finished, this, [this] {
+            m_versionsProxy->setSourceModel(m_versionList.get());
+            refreshVersionBox();
+            applyDefaultVersion();
+        });
 
         if (!task->isRunning()) {
             task->start();
@@ -229,6 +200,54 @@ void ModFilterWidget::loadVersionList()
         return;
     }
     m_versionsProxy->setSourceModel(m_versionList.get());
+    refreshVersionBox();
+    applyDefaultVersion();
+}
+
+void ModFilterWidget::applyDefaultVersion()
+{
+    // The instance's version is picked before the metadata list has arrived, so
+    // without this second pass the version filter stays empty and the download
+    // page refuses every mod as "unavailable version".
+    if (!m_instance)
+        return;
+
+    const auto def = m_instance->getPackProfile()->getComponentVersion("net.minecraft");
+    if (def.isEmpty())
+        return;
+
+    if (m_versionBoxUsesItems) {
+        // The short filter has no version model: the plain combo holds the
+        // selection, and picking the version updates the filter through
+        // currentTextChanged.
+        const int versionIndex = m_ui->version->findText(def);
+        if (versionIndex > 0 && m_ui->version->currentIndex() <= 0)
+            m_ui->version->setCurrentIndex(versionIndex);
+        return;
+    }
+
+    if (!m_ui->versions->checkedItems().isEmpty())
+        return;
+    m_ui->versions->setCheckedItems({ def });
+}
+
+void ModFilterWidget::refreshVersionBox()
+{
+    if (!m_versionBoxUsesItems)
+        return;
+
+    const QString current = m_ui->version->currentText();
+    const QSignalBlocker blocker(m_ui->version);
+    m_ui->version->clear();
+    m_ui->version->addItem(tr("All Versions"), "all");
+    for (int row = 0; row < m_versionsProxy->rowCount(); ++row) {
+        const auto id = m_versionsProxy->data(m_versionsProxy->index(row, 0), BaseVersionList::VersionIdRole).toString();
+        if (!id.isEmpty())
+            m_ui->version->addItem(id, id);
+    }
+    const int index = m_ui->version->findText(current);
+    if (index > 0)
+        m_ui->version->setCurrentIndex(index);
 }
 
 void ModFilterWidget::prepareBasicFilter()
@@ -256,10 +275,17 @@ void ModFilterWidget::prepareBasicFilter()
         m_ui->ornithe->setChecked(loaders.testAnyFlag(ModPlatform::Ornithe));
         m_ui->rift->setChecked(loaders.testAnyFlag(ModPlatform::Rift));
         m_filter->loaders = loaders;
+        // An empty component version must not become a filter value: it left
+        // the version boxes on "no selection" and the download page then
+        // refused every mod as an unavailable version.
         auto def = m_instance->getPackProfile()->getComponentVersion("net.minecraft");
-        m_filter->versions.emplace_back(def);
-        m_ui->versions->setCheckedItems({ def });
-        m_ui->version->setCurrentIndex(m_ui->version->findText(def));
+        if (!def.isEmpty()) {
+            m_filter->versions.emplace_back(def);
+            m_ui->versions->setCheckedItems({ def });
+            const int versionIndex = m_ui->version->findText(def);
+            if (versionIndex >= 0)
+                m_ui->version->setCurrentIndex(versionIndex);
+        }
     } else {
         m_ui->hideInstalled->hide();
     }

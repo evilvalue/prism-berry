@@ -115,6 +115,8 @@ class ModFilterWidget : public QTabWidget {
     ModFilterWidget(MinecraftInstance* instance, bool extendedSupport);
 
     void loadVersionList();
+    void refreshVersionBox();
+    void applyDefaultVersion();
     void prepareBasicFilter();
 
    private slots:
@@ -138,6 +140,9 @@ class ModFilterWidget : public QTabWidget {
 
     Meta::VersionList::Ptr m_versionList;
     VersionProxyModel* m_versionsProxy = nullptr;
+    // The short filter fills its version box with plain items instead of a
+    // model (see the constructor).
+    bool m_versionBoxUsesItems = false;
 
     QList<ModPlatform::Category> m_categories;
 };
