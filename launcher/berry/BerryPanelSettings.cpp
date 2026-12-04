@@ -198,6 +198,32 @@ QWidget* Panel::buildSettings()
     javaLayout->addLayout(javaRow);
     right->addWidget(javaCard);
 
+    // How the window behaves when the player closes it. Off by default: the
+    // cross ends the launcher and the game, and a background process is only
+    // there for players who asked for it.
+    auto* windowCard = new Card(Card::Flat, content);
+    auto* windowLayout = new QVBoxLayout(windowCard);
+    windowLayout->setContentsMargins(20, 18, 20, 18);
+    windowLayout->setSpacing(10);
+    windowLayout->addWidget(sectionTitle(tr("Окно"), windowCard));
+    m_closeToTray = new Switch(tr("Свернуть в трей при закрытии"), windowCard);
+    m_closeToTray->setToolTip(tr("Выключено: крестик закрывает лаунчер и Minecraft."));
+    m_closeToTray->setChecked(m_instance && m_instance->settings() &&
+                              m_instance->settings()->get(QStringLiteral("BerryCloseToTray")).toBool());
+    connect(m_closeToTray, &QCheckBox::toggled, this, [this](bool on) {
+        if (m_instance && m_instance->settings())
+            m_instance->settings()->set(QStringLiteral("BerryCloseToTray"), on);
+        if (m_closeButton)
+            m_closeButton->setToolTip(on ? tr("Свернуть в трей") : tr("Закрыть лаунчер"));
+    });
+    windowLayout->addWidget(m_closeToTray);
+    auto* windowHint = textLabel(tr("Выключено: закрытие лаунчера завершает Minecraft. "
+                                    "Включено: лаунчер остаётся в трее, игру можно закрывать отдельно."),
+                                  12, QFont::Normal, theme::Dim, windowCard);
+    windowHint->setWordWrap(true);
+    windowLayout->addWidget(windowHint);
+    right->addWidget(windowCard);
+
     auto* actionsCard = new Card(Card::Flat, content);
     auto* actionsLayout = new QVBoxLayout(actionsCard);
     actionsLayout->setContentsMargins(20, 18, 20, 18);

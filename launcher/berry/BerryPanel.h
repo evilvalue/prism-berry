@@ -98,6 +98,8 @@ class Panel : public QWidget {
     void goToPage(int index);
     void startPing();
     void onPlay();
+    /// The real start, after the pack check that onPlay() kicked off.
+    void launchGame();
     void onJoin();
     void onAuthClicked();
     void onMemoryChanged(int gigabytes);
@@ -130,6 +132,8 @@ class Panel : public QWidget {
     bool m_loading = false;
     bool m_shot = false;
     bool m_launching = false;
+    /// "Играть" was pressed and waits for the pack pass to finish.
+    bool m_playAfterSync = false;
     bool m_syncCancelled = false;
     bool m_selfTest = false;
     bool m_selfTestDone = false;
@@ -175,6 +179,8 @@ class Panel : public QWidget {
     QLabel* m_settingsStatus = nullptr;
     QPushButton* m_devPush = nullptr;
     QLabel* m_devStatus = nullptr;
+    QPushButton* m_closeButton = nullptr;
+    QCheckBox* m_closeToTray = nullptr;
     QCheckBox* m_packs = nullptr;
     QCheckBox* m_shaders = nullptr;
     QVector<QCheckBox*> m_modChecks;

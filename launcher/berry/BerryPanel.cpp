@@ -87,6 +87,7 @@
 #include <functional>
 
 #include "Application.h"
+#include "InstanceList.h"
 #include "LaunchMode.h"
 #include "berry/BerryAuth.h"
 #include "berry/BerryDevTools.h"
@@ -361,8 +362,20 @@ class PrismChromeFilter : public QObject {
     QWidget* m_window;
 };
 
-/// The close button hides the launcher instead of quitting it, so a running
-/// download or a just-launched game is not cut off. The tray icon brings it back.
+/// Whether closing the window should leave the launcher running in the tray.
+/// Off by default: a player who never asked for a background process expects
+/// the cross to end the launcher (and, with it, Minecraft).
+bool closeToTrayWanted()
+{
+    auto* list = APPLICATION ? APPLICATION->instances() : nullptr;
+    auto* instance = list ? list->getInstanceById(Config::instanceId()) : nullptr;
+    if (!instance || !instance->settings())
+        return false;
+    return instance->settings()->get(QStringLiteral("BerryCloseToTray")).toBool();
+}
+
+/// With the setting on, the close button hides the launcher instead of quitting
+/// it, so a running download is not cut off. The tray icon brings it back.
 class TrayFilter : public QObject {
    public:
     TrayFilter(QWidget* window, QSystemTrayIcon* tray, std::function<void()> onHide)
@@ -373,6 +386,13 @@ class TrayFilter : public QObject {
     bool eventFilter(QObject* watched, QEvent* event) override
     {
         if (watched == m_window && event->type() == QEvent::Close) {
+            if (!closeToTrayWanted()) {
+                // A real quit, not a hide: the launcher and the game it started
+                // both end here.
+                event->accept();
+                qApp->quit();
+                return true;
+            }
             event->ignore();
             if (m_onHide)
                 m_onHide();
@@ -496,9 +516,10 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
 
     auto* close = button(QString(), top, Button::GhostDanger, theme::Icon::Close, true);
     close->setFixedSize(38, 30);
-    close->setToolTip(tr("Свернуть в трей"));
+    close->setToolTip(closeToTrayWanted() ? tr("Свернуть в трей") : tr("Закрыть лаунчер"));
+    m_closeButton = close;
     connect(close, &QPushButton::clicked, this, [this] {
-        if (QSystemTrayIcon::isSystemTrayAvailable())
+        if (closeToTrayWanted() && QSystemTrayIcon::isSystemTrayAvailable())
             window()->hide();
         else
             qApp->quit();
@@ -671,6 +692,14 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
     m_instance->settings()->set(QStringLiteral("ShowConsole"), false);
     m_instance->settings()->set(QStringLiteral("ShowConsoleOnError"), false);
     removeLegacyAutomodpack();
+
+    // Quitting the launcher quits the game: no orphan java process is left
+    // behind when the window is gone, whether it was the cross, the tray menu
+    // or an update that ended the session.
+    connect(qApp, &QApplication::aboutToQuit, this, [this] {
+        if (m_instance && m_instance->isRunning())
+            APPLICATION->kill(m_instance);
+    });
 
     m_loading = true;
     m_memory->setValue(qBound(2, m_instance->settings()->get(QStringLiteral("MaxMemAlloc")).toInt() / 1024, 32));
@@ -1399,6 +1428,9 @@ void Panel::startSync()
                 // whether playing the installed one is still safe.
                 if (m_sync && m_sync->cancelled()) {
                     m_syncCancelled = true;
+                    // The player stopped the pass on purpose: the next press
+                    // of "Играть" starts a fresh check instead of launching.
+                    m_playAfterSync = false;
                     const bool wrote = m_sync->changesWritten() > 0;
                     m_syncFinished = !wrote && m_sync->hasInstalledState();
                     m_status->setStyleSheet(
@@ -1436,9 +1468,14 @@ void Panel::startSync()
                     installMissingOptionalMods();
                     refreshLaunch();
                     refreshDiagnostics();
+                    // The site is down but the installed build is complete: a
+                    // press of "Играть" still ends in the game.
+                    if (m_playAfterSync)
+                        launchGame();
                     return;
                 }
                 // Never let the player start the game on a half-updated pack.
+                m_playAfterSync = false;
                 m_syncFinished = false;
                 // The sync's own messages already start with "Не удалось…":
                 // prefixing them again read as "Не удалось обновить: Не удалось…".
@@ -1472,6 +1509,10 @@ void Panel::startSync()
                 refreshLaunch();
                 refreshDiagnostics();
                 refreshSkins();
+                // The press of "Играть" that started this pass: the pack is
+                // now up to date, so the game starts without a second click.
+                if (m_playAfterSync)
+                    launchGame();
                 if (m_selfTest && !m_selfTestDone) {
                     m_selfTestDone = true;
                     QTimer::singleShot(300, this, &Panel::runSelfTest);
@@ -1828,10 +1869,30 @@ void Panel::onPlay()
         return;
     }
 
-    if (!m_syncFinished) {
-        notice(tr("Сборка ещё обновляется — подожди немного."));
+    // The self-test counts the launch decision without a sync pass or java.
+    if (m_selfTest) {
+        launchGame();
         return;
     }
+
+    // Every press checks the pack first. A build published while the launcher
+    // was open would otherwise start the game on the old files, and the server
+    // refuses a client whose mods do not match. The game starts as soon as the
+    // pass is clean.
+    m_playAfterSync = true;
+    refreshLaunch();
+    if (m_sync && m_sync->isRunning()) {
+        m_status->setText(tr("Проверяю обновления перед запуском…"));
+        return;
+    }
+    startSync();
+}
+
+void Panel::launchGame()
+{
+    m_playAfterSync = false;
+    if (!m_instance || m_instance->isRunning() || m_launching)
+        return;
 
     Tweaks::applyAll();
     m_launching = true;
