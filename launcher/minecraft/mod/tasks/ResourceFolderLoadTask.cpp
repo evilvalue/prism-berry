@@ -72,6 +72,14 @@ void ResourceFolderLoadTask::executeTask()
     // Read JAR files that don't have metadata
     m_resource_dir.refresh();
     for (auto entry : m_resource_dir.entryInfoList()) {
+        // packwiz keeps a metafile next to every jar it manages, and a pack
+        // shipped with those files leaves them in mods/. A ".pw.toml" is
+        // metadata, not a mod: the resource it describes is built from the
+        // index above, and listing the metafile itself put rows named
+        // "jei-1.21.1.pw.toml" with the version "File" into the mods page.
+        if (entry.fileName().endsWith(QLatin1String(".pw.toml"), Qt::CaseInsensitive))
+            continue;
+
         auto filePath = entry.absoluteFilePath();
         if (auto* app = APPLICATION_DYN; (app != nullptr) && app->checkQSavePath(filePath)) {
             continue;

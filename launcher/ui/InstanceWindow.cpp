@@ -144,6 +144,35 @@ QToolTip {
   background: #131923; color: #EEF2F9; border: 1px solid #2C3747;
   border-radius: 6px; padding: 6px 8px;
 }
+
+/* Lists and tables: rows light up with the berry accent, never with the
+   default blue of the platform style. */
+QAbstractItemView { outline: 0; }
+QTableView, QTreeView, QListView { background: #0D121A; alternate-background-color: #101720; border: 1px solid #1E2633; }
+QTableView::item, QTreeView::item, QListView::item { padding: 4px 6px; }
+QTableView::item:hover, QTreeView::item:hover, QListView::item:hover { background: #18202C; }
+QTableView::item:selected, QTreeView::item:selected {
+  background: #2A1420; color: #FFD9E4;
+}
+QHeaderView { background: #0E1219; border: none; }
+QHeaderView::section:hover { color: #EEF2F9; }
+QTableCornerButton::section { background: #0E1219; border: none; }
+QProgressBar {
+  background: #0D121A; border: 1px solid #1E2633; border-radius: 6px;
+  color: #EEF2F9; text-align: center; min-height: 16px;
+}
+QProgressBar::chunk { background: #FF5C8A; border-radius: 5px; }
+QSplitter::handle { background: #1E2633; }
+QSplitter::handle:hover { background: #FF5C8A; }
+QDialogButtonBox QPushButton { min-width: 92px; }
+QMenu { background: #131923; border: 1px solid #2C3747; border-radius: 8px; padding: 6px; }
+QMenu::item { padding: 7px 22px 7px 16px; border-radius: 6px; }
+QMenu::item:selected { background: #FF5C8A; color: #1C0810; }
+QMenu::separator { height: 1px; background: #1E2633; margin: 6px 10px; }
+QTextBrowser, QTextEdit, QPlainTextEdit {
+  background: #0D121A; border: 1px solid #1E2633; border-radius: 8px; color: #EEF2F9;
+  selection-background-color: #FF5C8A; selection-color: #1C0810;
+}
 )");
 }
 

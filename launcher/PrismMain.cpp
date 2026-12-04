@@ -35,10 +35,17 @@
 
 #include "PrismMain.h"
 
+#include <QCoreApplication>
+#include <QDir>
 #include <QPixmapCache>
+#include <QTranslator>
 #include <vector>
 
 #include "Application.h"
+
+#ifdef BERRY_SOLO
+#include "berry/BerryTheme.h"
+#endif
 
 #if defined Q_OS_WIN32
 #include "console/WindowsConsole.h"
@@ -68,6 +75,22 @@ int prismLauncherMain(int argc, char* argv[])
 
     // initialize Qt
     Application app(argc, argv);
+
+#ifdef BERRY_SOLO
+    // One look for the whole process: the panel, the instance editor and every
+    // dialog it opens (catalogs, confirmations, progress) use BerryTrip's dark
+    // palette, accent and typeface instead of whatever the platform style
+    // draws on its own.
+    berry::theme::applyApplication();
+
+    // Qt's own strings — "Cancel", "Help", "Close", the file dialog — come
+    // from qtbase_ru.qm; the rest of the window is Russian and those buttons
+    // stayed English without it.
+    auto* qtTranslations = new QTranslator(&app);
+    if (qtTranslations->load(QStringLiteral("qtbase_ru.qm"), QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("translations"))))
+        QCoreApplication::installTranslator(qtTranslations);
+#endif
+
     switch (app.status()) {
         case Application::StartingUp:
         case Application::Initialized: {
