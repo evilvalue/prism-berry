@@ -40,6 +40,7 @@
 #include <QMap>
 #include <QObject>
 #include <QRunnable>
+#include <QSet>
 #include <memory>
 #include "minecraft/mod/Resource.h"
 #include "tasks/Task.h"
@@ -71,6 +72,7 @@ class ResourceFolderLoadTask : public Task {
 
    private:
     void getFromMetadata();
+    void getFromResourceMetadata();
 
    private:
     QDir m_resource_dir, m_index_dir;
@@ -78,6 +80,12 @@ class ResourceFolderLoadTask : public Task {
     bool m_clean_orphan;
     std::function<Resource*(const QFileInfo&)> m_create_func;
     ResultPtr m_result;
+
+    /// Resources described by a packwiz metafile that sits in the resource
+    /// folder itself. Their jar may legitimately be absent (a pack ships
+    /// metafiles, the client downloads the files), so "not installed" here is
+    /// not an orphan and must not be cleaned up.
+    QSet<QString> m_packwiz_ids;
 
     std::atomic<bool> m_aborted = false;
 

@@ -65,8 +65,10 @@ void ResourceFolderLoadTask::executeTask()
     }
 
     if (m_is_indexed) {
-        // Read metadata first
+        // Read metadata first: Prism's own index, then the packwiz metafiles
+        // that a pack keeps next to the jars.
         getFromMetadata();
+        getFromResourceMetadata();
     }
 
     // Read JAR files that don't have metadata
@@ -127,7 +129,7 @@ void ResourceFolderLoadTask::executeTask()
         QMutableMapIterator iter(m_result->resources);
         while (iter.hasNext()) {
             auto resource = iter.next().value();
-            if (resource->status() == ResourceStatus::NotInstalled) {
+            if (resource->status() == ResourceStatus::NotInstalled && !m_packwiz_ids.contains(resource->internalId())) {
                 resource->destroy(m_index_dir, false, false);
                 iter.remove();
             }
@@ -138,6 +140,30 @@ void ResourceFolderLoadTask::executeTask()
         emit finished();
     } else {
         emitSucceeded();
+    }
+}
+
+/// The pack's own layout: `mods/<name>.pw.toml` describes `mods/<filename>`, and
+/// the jar itself only exists on the client that synced the pack. Reading these
+/// metafiles is what makes the editor's mods page list the pack's mods instead
+/// of listing the metafiles as if they were mods.
+void ResourceFolderLoadTask::getFromResourceMetadata()
+{
+    m_resource_dir.refresh();
+    for (const auto& entry : m_resource_dir.entryList({ QStringLiteral("*.pw.toml") }, QDir::Files)) {
+        auto metadata = Metadata::get(m_resource_dir, entry);
+        if (!metadata.isValid() || metadata.filename.isEmpty())
+            continue;
+
+        auto* resource = m_create_func(QFileInfo(m_resource_dir.filePath(metadata.filename)));
+        resource->moveToThread(m_mainThread);
+        resource->setMetadata(metadata);
+        resource->setStatus(ResourceStatus::NotInstalled);
+
+        m_packwiz_ids.insert(resource->internalId());
+        // The jar scan below turns this entry into "installed" when the file is
+        // there, keeping the metadata it just read.
+        m_result->resources[resource->internalId()].reset(resource);
     }
 }
 

@@ -254,6 +254,12 @@ int ModFolderModel::columnCount(const QModelIndex& parent) const
 
 Task* ModFolderModel::createParseTask(Resource& resource)
 {
+    // A pack ships metafiles, not jars: such a mod has no file to read until the
+    // client syncs it, and parsing a missing file only produced "Invalid type
+    // UNKNOWN for mod parse task" warnings for every entry of the list.
+    if (!resource.fileinfo().exists() || !resource.fileinfo().isFile())
+        return nullptr;
+
     return new LocalModParseTask(m_nextResolutionTicket, resource.type(), resource.fileinfo());
 }
 
