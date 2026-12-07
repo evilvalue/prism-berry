@@ -382,6 +382,9 @@ class BerryPublishPage : public QWidget, public BasePage {
     QPushButton* m_pushClient = nullptr;
     QString m_shotFile;
     bool m_populating = false;
+    /// True after scan() walked the build: the selection then describes every
+    /// managed file, so an unticked one may be removed from the pack.
+    bool m_scanComplete = false;
 };
 
 }  // namespace berry

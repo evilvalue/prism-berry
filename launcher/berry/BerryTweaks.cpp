@@ -383,10 +383,17 @@ QVector<Tweaks::Mod> builtinMods()
           { QStringLiteral("quick_skin") }, {}, {}, {}, {}, 0 },
         { QStringLiteral("distanthorizons"), QStringLiteral("Distant Horizons"),
           QStringLiteral("дальние чанки; по умолчанию выключен"), false, { QStringLiteral("distanthorizons") },
-          QStringLiteral("https://cdn.modrinth.com/data/uCdwusMi/versions/9w34y8ai/DistantHorizons-3.3.3-1.21.1-fabric-neoforge.jar"),
-          QStringLiteral("https://mediafilez.forgecdn.net/files/9004/764/DistantHorizons-3.3.3-1.21.1-fabric-neoforge.jar"),
-          QStringLiteral("d14b32d3fd143a06514d6ad388eee11e9d657c84e1a937aaf8d033b1137fb43ef8b05cff1011a994cc42f3106823c51234f8bc18d72bb05bc317a20ea83c50ed"),
-          QStringLiteral("DistantHorizons-3.3.3-1.21.1-fabric-neoforge.jar"), 28289212 },
+          QStringLiteral("https://cdn.modrinth.com/data/uCdwusMi/versions/NDESCE0g/DistantHorizons-3.4.0-1.21.1-fabric-neoforge.jar"),
+          {},
+          QStringLiteral("e2b075a4f5279c15bd221ec4ed146b62e1c71977af653706a6891dddd3644864779603cafda6f93be97ec9d7e274b6dcc224e5b0a9ba8774b55ad0ae58e281a6"),
+          QStringLiteral("DistantHorizons-3.4.0-1.21.1-fabric-neoforge.jar"), 31246038, {} },
+        { QStringLiteral("dhturbo"), QStringLiteral("Turbo for Distant Horizons"),
+          QStringLiteral("ускоряет генерацию LOD; включается вместе с Distant Horizons"), false,
+          { QStringLiteral("dhturbo") },
+          QStringLiteral("https://cdn.modrinth.com/data/hPK04GEA/versions/KFUhXOE7/dhturbo-neoforge-1.21.1-1.6.3.jar"),
+          {},
+          QStringLiteral("7880aa515e7434672f83e0472abe84aed761754e70ceb85ffe34ca4b7e11029e7cfc46e813f99dc1e0b5036ef5f04bfd8e79fc728269da9328ac650ba9afa3c2"),
+          QStringLiteral("dhturbo-neoforge-1.21.1-1.6.3.jar"), 505604, QStringLiteral("distanthorizons") },
     };
 }
 
@@ -438,6 +445,7 @@ const QVector<Tweaks::Mod>& Tweaks::mods()
             mod.sha512 = item.value(QStringLiteral("sha512")).toString();
             mod.filename = item.value(QStringLiteral("filename")).toString();
             mod.size = static_cast<qint64>(item.value(QStringLiteral("size")).toDouble());
+            mod.companion = item.value(QStringLiteral("companion")).toString().trimmed();
             current.append(mod);
         }
     }
@@ -447,12 +455,28 @@ const QVector<Tweaks::Mod>& Tweaks::mods()
 
 bool Tweaks::modEnabled(const Mod& mod)
 {
+    // A companion is not a separate choice: it follows its parent exactly.
+    // Refuse nested companions as well, so a malformed definition cannot
+    // recurse through the mod list.
+    if (!mod.companion.isEmpty()) {
+        for (const Mod& parent : mods()) {
+            if (parent.key == mod.companion)
+                return parent.companion.isEmpty() && modEnabled(parent);
+        }
+        return false;
+    }
+
     QSettings settings(settingsPath(), QSettings::IniFormat);
     return settings.value(QStringLiteral("tweaks/mod.") + mod.key, mod.defaultOn).toBool();
 }
 
 void Tweaks::setModEnabled(const Mod& mod, bool enabled)
 {
+    if (!mod.companion.isEmpty()) {
+        Q_UNUSED(enabled);
+        return;
+    }
+
     QSettings settings(settingsPath(), QSettings::IniFormat);
     settings.setValue(QStringLiteral("tweaks/mod.") + mod.key, enabled);
 }
@@ -597,44 +621,74 @@ void ensureSolBerryLook()
         settings.setValue(QStringLiteral("tweaks/sol_look_v1"), true);
 }
 
-void ensureTranslationPack()
+/// Puts the given packs (file names inside resourcepacks/) into the player's
+/// options.txt list, once per install: a pack they have not enabled yet is
+/// added, one they switched off afterwards stays off. `atEnd` picks the
+/// priority — the last entry wins, so language packs go to the end and packs
+/// that only replace the quest book's own textures stay at the bottom.
+bool ensurePacksAdded(const QString& appliedKey, const QStringList& packs, bool atEnd)
 {
     QSettings settings(settingsPath(), QSettings::IniFormat);
-    if (settings.value(QStringLiteral("tweaks/ru_pack_added"), false).toBool())
-        return;
+    if (settings.value(appliedKey, false).toBool())
+        return true;
 
     const QString path = QDir(gameDir()).filePath(QStringLiteral("options.txt"));
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-        return;
+        return false;
     QStringList lines = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'));
     file.close();
 
-    const QString pack = QStringLiteral("file/BerryTrip-RU.zip");
     int index = -1;
     for (int i = 0; i < lines.size(); ++i) {
         if (lines.at(i).startsWith(QStringLiteral("resourcePacks:"), Qt::CaseInsensitive))
             index = i;
     }
     if (index < 0)
-        return;
+        return false;
 
-    if (lines.at(index).contains(pack)) {
-        settings.setValue(QStringLiteral("tweaks/ru_pack_added"), true);
-        return;
+    QStringList refs;
+    for (const QString& pack : packs) {
+        const QString ref = QStringLiteral("file/%1").arg(pack);
+        if (!lines.at(index).contains(ref))
+            refs.append(QStringLiteral("\"%1\"").arg(ref));
+    }
+    if (refs.isEmpty()) {
+        settings.setValue(appliedKey, true);
+        return true;
     }
 
     QString value = lines.at(index).mid(QStringLiteral("resourcePacks:").size()).trimmed();
+    const QString added = refs.join(QStringLiteral(", "));
     if (value.isEmpty() || value == QLatin1String("[]"))
-        value = QStringLiteral("[\"%1\"]").arg(pack);
-    else if (value.endsWith(QLatin1Char(']')))
-        value = value.left(value.size() - 1) + QStringLiteral(", \"%1\"]").arg(pack);
+        value = QStringLiteral("[%1]").arg(added);
+    else if (value.endsWith(QLatin1Char(']')) && atEnd)
+        value = value.left(value.size() - 1) + QStringLiteral(", %1]").arg(added);
+    else if (value.startsWith(QLatin1Char('[')))
+        value = QStringLiteral("[%1, %2").arg(added, value.mid(1));
     else
-        return;
+        return false;
 
     lines[index] = QStringLiteral("resourcePacks:") + value;
-    if (writeLines(path, lines))
-        settings.setValue(QStringLiteral("tweaks/ru_pack_added"), true);
+    if (!writeLines(path, lines))
+        return false;
+    settings.setValue(appliedKey, true);
+    return true;
+}
+
+void ensureTranslationPack()
+{
+    ensurePacksAdded(QStringLiteral("tweaks/ru_pack_added"), { QStringLiteral("BerryTrip-RU.zip") }, true);
+}
+
+/// The quest book's banner and theme textures ship as their own resource packs.
+/// A fresh install has them in options.txt, but an installation that synced the
+/// pack before they existed never enabled them and saw the plain book.
+void ensureQuestPacks()
+{
+    ensurePacksAdded(QStringLiteral("tweaks/quest_packs_v1"),
+                     { QStringLiteral("BerryTrip-QuestBanner.zip"), QStringLiteral("BerryTrip-QuestTheme.zip") },
+                     false);
 }
 
 /// Voice chat reaches everyone already connected: the mod writes
@@ -722,8 +776,10 @@ void Tweaks::applyAll()
     };
     applyIfChanged(QStringLiteral("packs"), packsEnabled(), QStringLiteral("options.txt"),
                    [](bool value) { return applyPacks(value); });
-    if (packsEnabled())
+    if (packsEnabled()) {
         ensureTranslationPack();
+        ensureQuestPacks();
+    }
     ensureSolBerryLook();
     applyIfChanged(QStringLiteral("shaders"), shadersEnabled(), QStringLiteral("config/iris.properties"),
                    [](bool value) { return applyShaders(value); });

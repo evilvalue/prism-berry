@@ -32,8 +32,13 @@ class Tweaks {
         QString sha512;
         QString filename;
         qint64 size = 0;
+        /// Key of the optional mod this entry belongs to. A companion is
+        /// downloaded and enabled together with its parent and has no switch
+        /// of its own.
+        QString companion;
 
         bool downloadable() const { return !url.isEmpty() && !filename.isEmpty(); }
+        bool hidden() const { return !companion.isEmpty(); }
     };
 
     /// Optional client mods, read from berry-clients.json in the game folder

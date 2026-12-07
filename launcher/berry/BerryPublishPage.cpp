@@ -35,6 +35,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFont>
+#include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -55,6 +56,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QShortcut>
 #include <QSet>
@@ -69,6 +71,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <memory>
 
 
 namespace berry {
@@ -427,9 +430,14 @@ void BerryPublishPage::loadState()
     // live pack.
     m_build = state.value(QStringLiteral("build")).toString();
     if (!state.contains(QStringLiteral("build"))) {
-        const QString active = activeSnapshot();
-        if (!active.isEmpty())
-            m_build = active;
+        // The window was opened on one snapshot (DevToolsMain exports its
+        // name), and that is the folder the editor pages actually write into;
+        // the newest active build is only a fallback for a window without one.
+        QString opened = QString::fromUtf8(qgetenv("BERRY_DEVTOOLS_SNAPSHOT_NAME"));
+        if (opened.isEmpty())
+            opened = activeSnapshot();
+        if (!opened.isEmpty())
+            m_build = opened;
     }
 }
 
@@ -451,8 +459,10 @@ bool BerryPublishPage::defaultSelected(const Item& item) const
 
 void BerryPublishPage::applyState()
 {
+    // A server-only mod is never "left out": its check is disabled and the
+    // pack must keep it, so a stale saved tick can never remove it.
     for (auto& item : m_items)
-        item.selected = m_overrides.value(item.relPath, defaultSelected(item));
+        item.selected = item.locked ? true : m_overrides.value(item.relPath, defaultSelected(item));
 }
 
 bool BerryPublishPage::saveState()
@@ -552,16 +562,33 @@ void BerryPublishPage::buildUi()
 {
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(0, 8, 0, 8);
-    root->setSpacing(10);
+    root->setSpacing(8);
+
+    // The page is taller than the editor window on most screens. The action
+    // bar and the log stay put; everything above them scrolls, so the file
+    // table keeps a useful height instead of being squeezed to a few rows.
+    auto* scroll = new QScrollArea(this);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; border: none; }"));
+    scroll->viewport()->setAutoFillBackground(false);
+    auto* content = new QWidget(scroll);
+    content->setAutoFillBackground(false);
+    auto* body = new QVBoxLayout(content);
+    body->setContentsMargins(0, 0, 0, 0);
+    body->setSpacing(10);
+    scroll->setWidget(content);
+    root->addWidget(scroll, 1);
 
     auto* intro = new QLabel(tr("«Сборка» сверху — это то, что ты правишь и публикуешь: живой пак (собирается из "
                                  "твоего инстанса) или готовый снапшот сборки. В снапшот моды, ресурспаки, шейдеры и "
-                                 "конфиги ставятся напрямую кнопкой «Добавить в сборку», и игроки с сервером получают именно "
-                                 "его. Твой инстанс остаётся личным."),
+                                 "конфиги ставятся напрямую кнопкой «Добавить мод/файл…», и игроки с сервером получают именно "
+                                 "его. Твой инстанс остаётся личным. Версия пака поднимается сама при публикации клиента."),
                              this);
     intro->setWordWrap(true);
     intro->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
-    root->addWidget(intro);
+    body->addWidget(intro);
 
     // Where the publish will write. A wrong PACKWIZ_DIR is the most common
     // reason publishing "does nothing", so it is visible without opening .env.
@@ -577,13 +604,13 @@ void BerryPublishPage::buildUi()
         m_context->setToolTip(tr("Инстанс: %1").arg(QDir::toNativeSeparators(m_gameRoot)));
     contextRow->addWidget(m_context, 1);
 
-    auto* refresh = new QPushButton(tr("Обновить список"), this);
+    auto* refresh = new QPushButton(tr("Обновить файлы"), this);
     refresh->setFixedHeight(30);
     refresh->setToolTip(tr("Перечитать файлы инстанса и пака, не закрывая редактор (F5)"));
     connect(refresh, &QPushButton::clicked, this, &BerryPublishPage::refreshAll);
     contextRow->addWidget(refresh);
 
-    auto* packFolder = new QPushButton(tr("Сборка"), this);
+    auto* packFolder = new QPushButton(tr("Папка сборки"), this);
     packFolder->setFixedHeight(30);
     packFolder->setToolTip(tr("Открыть папку выбранной сборки: живой пак или снапшот"));
     connect(packFolder, &QPushButton::clicked, this, [this] {
@@ -592,7 +619,7 @@ void BerryPublishPage::buildUi()
     });
     contextRow->addWidget(packFolder);
 
-    auto* instanceFolder = new QPushButton(tr("Инстанс"), this);
+    auto* instanceFolder = new QPushButton(tr("Папка инстанса"), this);
     instanceFolder->setFixedHeight(30);
     instanceFolder->setToolTip(tr("Открыть папку minecraft инстанса"));
     connect(instanceFolder, &QPushButton::clicked, this, [this] {
@@ -600,7 +627,7 @@ void BerryPublishPage::buildUi()
             openPath(m_gameRoot);
     });
     contextRow->addWidget(instanceFolder);
-    root->addLayout(contextRow);
+    body->addLayout(contextRow);
 
     // What is being edited: the live pack or one frozen build snapshot. A
     // snapshot is a complete build of its own, so installing a mod here means
@@ -612,17 +639,17 @@ void BerryPublishPage::buildUi()
     m_buildPick->setMinimumWidth(340);
     m_buildPick->setToolTip(tr("Что редактируется и что публикуется: живой пак или один из снапшотов"));
     buildRow->addWidget(m_buildPick, 1);
-    m_addToBuild = new QPushButton(tr("Добавить в сборку…"), this);
+    m_addToBuild = new QPushButton(tr("Добавить мод/файл…"), this);
     m_addToBuild->setFixedHeight(30);
     m_addToBuild->setToolTip(tr("Скачать мод, ресурспак или шейдеры прямо в выбранную сборку"));
     connect(m_addToBuild, &QPushButton::clicked, this, &BerryPublishPage::addToBuild);
     buildRow->addWidget(m_addToBuild);
-    root->addLayout(buildRow);
+    body->addLayout(buildRow);
 
     m_buildNote = new QLabel(this);
     m_buildNote->setWordWrap(true);
     m_buildNote->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
-    root->addWidget(m_buildNote);
+    body->addWidget(m_buildNote);
 
     connect(m_buildPick, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
         if (m_buildsLoading || !m_buildPick)
@@ -642,6 +669,9 @@ void BerryPublishPage::buildUi()
     m_tabs->addTab(buildPreviewPage(), tr("Предпросмотр"));
     m_tabs->addTab(buildReleasesPage(), tr("Публикации"));
     m_tabs->addTab(buildServerPage(), tr("Сервер (SFTP)"));
+    // Enough for ~18 file rows; the page itself scrolls when the window is
+    // shorter, instead of shrinking this table to five rows.
+    m_tabs->setMinimumHeight(560);
     m_tabs->setCurrentIndex(qBound(0, m_savedTab, m_tabs->count() - 1));
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
         if (m_populating)
@@ -649,7 +679,7 @@ void BerryPublishPage::buildUi()
         m_savedTab = index;
         saveState();
     });
-    root->addWidget(m_tabs, 1);
+    body->addWidget(m_tabs, 1);
 
     m_status = new QLabel(this);
     m_status->setWordWrap(true);
@@ -664,6 +694,13 @@ void BerryPublishPage::buildUi()
     m_log->hide();
     root->addWidget(m_log);
 
+    auto* publishHint = new QLabel(tr("«Опубликовать» отправляет сборку целиком: клиент и сервер. "
+                                      "Только клиент или только сервер — кнопками на вкладке «Публикации»."),
+                                   this);
+    publishHint->setWordWrap(true);
+    publishHint->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
+    root->addWidget(publishHint);
+
     auto* footer = new QHBoxLayout();
     footer->setSpacing(8);
     m_backups = new QPushButton(tr("Бекапы"), this);
@@ -673,7 +710,7 @@ void BerryPublishPage::buildUi()
     footer->addWidget(m_backups);
     updateBackupsButton();
 
-    m_snapshots = new QPushButton(tr("Снапшоты"), this);
+    m_snapshots = new QPushButton(tr("Снапшоты сборки"), this);
     m_snapshots->setFixedHeight(34);
     m_snapshots->setToolTip(tr("Снимки самой сборки: что получили игроки и сервер. "
                                "Можно сделать, скопировать и отправить снова — по сторонам отдельно"));
@@ -681,7 +718,7 @@ void BerryPublishPage::buildUi()
     footer->addWidget(m_snapshots);
     updateSnapshotsButton();
 
-    auto* console = new QPushButton(tr("Консоль"), this);
+    auto* console = new QPushButton(tr("Консоль packwiz"), this);
     console->setFixedHeight(34);
     console->setToolTip(tr("Команды packwiz в папке выбранной сборки: скачать мод, обновить пак (Ctrl+`)"));
     connect(console, &QPushButton::clicked, this, &BerryPublishPage::showConsole);
@@ -698,6 +735,7 @@ void BerryPublishPage::buildUi()
     m_publish = new QPushButton(tr("Опубликовать"), this);
     m_publish->setObjectName(QStringLiteral("primary"));
     m_publish->setFixedHeight(34);
+    m_publish->setMinimumWidth(230);
     footer->addWidget(m_publish);
     root->addLayout(footer);
 
@@ -706,6 +744,7 @@ void BerryPublishPage::buildUi()
             return;
         m_savedCategory = index;
         populate();
+        saveState();
     });
     connect(m_search, &QLineEdit::textChanged, this, [this] { populate(); });
     // Folder headings keep their open/closed state across restarts and across
@@ -714,13 +753,19 @@ void BerryPublishPage::buildUi()
     connect(m_tree, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem* row) {
         if (m_populating || !row || row->parent())
             return;
-        m_expandedFolded.insert(row->text(0), true);
+        const QString key = row->data(0, Qt::UserRole + 1).toString();
+        if (key.isEmpty())
+            return;
+        m_expandedFolded.insert(key, true);
         saveState();
     });
     connect(m_tree, &QTreeWidget::itemCollapsed, this, [this](QTreeWidgetItem* row) {
         if (m_populating || !row || row->parent())
             return;
-        m_expandedFolded.insert(row->text(0), false);
+        const QString key = row->data(0, Qt::UserRole + 1).toString();
+        if (key.isEmpty())
+            return;
+        m_expandedFolded.insert(key, false);
         saveState();
     });
     connect(m_tree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* row, int column) {
@@ -805,7 +850,7 @@ QWidget* BerryPublishPage::buildFilesPage()
 
     auto* pushRow = new QHBoxLayout();
     pushRow->setSpacing(12);
-    auto* pushLabel = new QLabel(tr("Пушить:"), page);
+    auto* pushLabel = new QLabel(tr("Категории:"), page);
     pushLabel->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
     pushRow->addWidget(pushLabel);
     auto* personal = new QCheckBox(tr("показать мои личные"), page);
@@ -847,6 +892,8 @@ QWidget* BerryPublishPage::buildFilesPage()
     toolsRow->addWidget(m_count, 1);
     m_all = new QPushButton(tr("Выбрать всё"), page);
     m_none = new QPushButton(tr("Снять всё"), page);
+    m_all->setToolTip(tr("Отметить все файлы текущей категории к публикации"));
+    m_none->setToolTip(tr("Снять все файлы текущей категории: при публикации они удалятся из пака"));
     toolsRow->addWidget(m_all);
     toolsRow->addWidget(m_none);
     layout->addLayout(toolsRow);
@@ -867,7 +914,7 @@ QWidget* BerryPublishPage::buildFilesPage()
     m_tree->header()->resizeSection(1, 150);
     m_tree->header()->resizeSection(2, 140);
     m_tree->header()->resizeSection(3, 110);
-    m_tree->setMinimumHeight(180);
+    m_tree->setMinimumHeight(360);
     m_tree->setToolTip(tr("Space отмечает текущий файл. Правый клик — открыть папку или скопировать путь"));
     m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
     // Space is the keyboard version of clicking the tick. Parented to the tree
@@ -959,7 +1006,7 @@ QWidget* BerryPublishPage::buildFilesPage()
     splitter->addWidget(bottom);
     splitter->setStretchFactor(0, 1);
     splitter->setStretchFactor(1, 0);
-    splitter->setSizes({ 520, 110 });
+    splitter->setSizes({ 560, 120 });
     layout->addWidget(splitter, 1);
 
     return page;
@@ -1466,7 +1513,7 @@ QWidget* BerryPublishPage::buildReleasesPage()
     };
 
     makeColumn(tr("Сервер"), tr("Jar-ы пака в mods/ сервера по SFTP."), &m_releaseServer);
-    makeColumn(tr("Клиент"), tr("Пак и архивы новой установки: обновление игроков."), &m_releaseClient);
+    makeColumn(tr("Клиент"), tr("Пак: обновление игроков. Архивы launcher/ — для ручной установки."), &m_releaseClient);
     layout->addLayout(lists, 1);
 
     auto* buttons = new QHBoxLayout();
@@ -1487,10 +1534,10 @@ QWidget* BerryPublishPage::buildReleasesPage()
         }
     });
     m_pushServer = new QPushButton(tr("Опубликовать сервер"), page);
-    m_pushServer->setToolTip(tr("Загрузить jar-ы пака на сервер по SFTP. Пак и клиенты не меняются."));
+    m_pushServer->setToolTip(tr("Загрузить jar-ы пака на сервер по SFTP. Пак, клиенты и версия не меняются."));
     m_pushClient = new QPushButton(tr("Опубликовать клиент"), page);
     m_pushClient->setObjectName(QStringLiteral("primary"));
-    m_pushClient->setToolTip(tr("Пересобрать пак и архивы, отправить коммит. Сервер не трогается."));
+    m_pushClient->setToolTip(tr("Пересобрать пак и архивы, поднять версию и отправить коммит. Сервер не трогается."));
     buttons->addWidget(refresh);
     buttons->addWidget(m_releaseHistory);
     buttons->addStretch(1);
@@ -1726,6 +1773,7 @@ void BerryPublishPage::pushSide(const QString& side)
 
 void BerryPublishPage::scan()
 {
+    m_scanComplete = false;
     m_items.clear();
     if (m_gameRoot.isEmpty() || !QFileInfo::exists(m_gameRoot))
         return;
@@ -1736,6 +1784,7 @@ void BerryPublishPage::scan()
     scanEmotes();
     scanClientFiles();
     applyState();
+    m_scanComplete = true;
 }
 
 void BerryPublishPage::addItem(Item item)
@@ -2100,6 +2149,9 @@ void BerryPublishPage::populate()
             group->setFlags(group->flags() | Qt::ItemIsUserCheckable);
             group->setCheckState(0, Qt::Unchecked);
             group->setData(0, Qt::UserRole, -1);
+            // The heading text carries "N of M" counts and changes with every
+            // tick; the open/closed state is keyed by the folder itself.
+            group->setData(0, Qt::UserRole + 1, key);
             QFont font = group->font(0);
             font.setBold(true);
             group->setFont(0, font);
@@ -2239,15 +2291,15 @@ void BerryPublishPage::refreshSummary()
         if (item.category == Mods && !item.selected && !item.local && !item.locked)
             ++removedMods;
         if (item.selected) {
-            const bool serverOnly = item.category == Mods && (item.locked || item.side == QLatin1String("server"));
-            const bool reachesClient = item.category != Mods
-                                       || item.side == QLatin1String("client")
-                                       || item.autoDownload;
-            if (serverOnly)
-                continue;
-            if (reachesClient)
+            // The server receives the pack's jars, so every selected mod is part
+            // of that upload, including server-only ones. Configs, packs and
+            // emotes only travel in the pack and are counted for clients alone.
+            const bool isMod = item.category == Mods;
+            const bool serverOnly = isMod && (item.locked || item.side == QLatin1String("server"));
+            if (isMod)
+                ++toServer;
+            if (!serverOnly)
                 ++clientOnly;
-            ++toServer;
         }
     }
 
@@ -2306,10 +2358,12 @@ void BerryPublishPage::refreshSummary()
     // published and an empty tick list must not disable the button.
     const bool snapshot = !m_build.isEmpty();
     m_publish->setEnabled((snapshot || selected > 0) && !blocked && !m_publishing && !m_devToolsDir.isEmpty());
-    m_publish->setText(snapshot ? tr("Опубликовать снапшот") : tr("Опубликовать (%1)").arg(selected));
-    m_publish->setToolTip(snapshot ? tr("Отправит этот снапшот игрокам и на сервер — он станет текущей сборкой")
-                                   : tr("push.ps1 модуля разработчика: обновит пак, архивы новой установки и сервер"
-                                        " (Ctrl+Enter)"));
+    m_publish->setText(snapshot ? tr("Опубликовать всё (клиент + сервер)")
+                                : tr("Опубликовать выбранное (%1)").arg(selected));
+    m_publish->setToolTip(snapshot ? tr("Снапшот целиком: пак и коммит для игроков, jar-ы на сервер. "
+                                       "Версия поднимется автоматически")
+                                   : tr("Отправить выбранные файлы в пак и на сервер (Ctrl+Enter). "
+                                        "Только клиент или только сервер — кнопками на вкладке «Публикации»."));
 }
 
 bool BerryPublishPage::anyModSelected() const
@@ -2348,19 +2402,19 @@ void BerryPublishPage::showDetails(QTreeWidgetItem* row)
             break;
         case ResourcePacks:
         case Shaders:
-            description = tr("Файл попадёт в пак и в instance.zip: обновится у всех и распакуется у новых игроков. "
-                             "Снятая галочка не удаляет старую версию из пака.");
+            description = tr("Файл попадёт в пак: игроки получат его при следующем запуске. "
+                             "Снятая галочка удалит его из пака при публикации.");
             break;
         case Configs:
-            description = tr("Файл попадёт в пак и в configs.zip: обновится у всех и распакуется у новых игроков. "
-                             "Снятая галочка не удаляет старую версию из пака.");
+            description = tr("Файл попадёт в пак: игроки получат его при следующем запуске. "
+                             "Снятая галочка удалит его из пака при публикации.");
             break;
         case Emotes:
             description = tr("Эмоция и её иконка попадут в пак и скачаются игрокам при обновлении. "
-                             "Снятая галочка не удаляет старую версию из пака.");
+                             "Снятая галочка удалит их из пака при публикации.");
             break;
         case ClientFiles:
-            description = tr("Файл попадёт в пак и в instance.zip.");
+            description = tr("Файл попадёт в пак.");
             break;
         default:
             break;
@@ -2377,9 +2431,12 @@ void BerryPublishPage::buildPreview()
         return;
 
     m_preview->clear();
-    const QDir pack(m_packRoot);
+    // Compare against the build being edited, not always the live pack: while a
+    // snapshot is selected, "added" and "changed" must be relative to it.
+    const QString packRoot = buildRoot();
+    const QDir pack(packRoot);
     const QDir game(m_gameRoot);
-    const bool hasPack = !m_packRoot.isEmpty() && QFileInfo::exists(pack.filePath(QStringLiteral("pack.toml")));
+    const bool hasPack = !packRoot.isEmpty() && QFileInfo::exists(pack.filePath(QStringLiteral("pack.toml")));
     // Matches writeSelection(): without a single ticked mod the push leaves the
     // pack's mods untouched, so the preview must not promise removals.
     const bool keepMods = anyModSelected();
@@ -2452,10 +2509,10 @@ void BerryPublishPage::buildPreview()
             case Shaders:
             case Configs:
             case Emotes:
-                item.where = tr("Пак + архивы новой установки");
+                item.where = tr("Пак");
                 break;
             case ClientFiles:
-                item.where = tr("Пак + instance.zip");
+                item.where = tr("Пак");
                 break;
             default:
                 break;
@@ -2539,7 +2596,7 @@ void BerryPublishPage::buildPreview()
         m_previewHint->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
     } else {
         m_previewHint->setText(tr("Пак — общий источник для игроков: они получат изменения при следующем запуске. "
-                                  "Архивы нужны только новым установкам, локальные jar дополнительно уходят на сервер."));
+                                  "Архивы launcher/ пересобираются локально; локальные jar дополнительно уходят на сервер."));
         m_previewHint->setStyleSheet(QStringLiteral("color: %1;").arg(theme::Muted.name()));
     }
 }
@@ -2569,6 +2626,12 @@ bool BerryPublishPage::writeSelection()
 
     QJsonObject root;
     root.insert(QStringLiteral("files"), files);
+    // A complete scan is what lets push.py treat an unticked file as removed.
+    // Without the mark an empty list means "nothing to say", not "delete all".
+    root.insert(QStringLiteral("files_complete"), m_scanComplete);
+    root.insert(QStringLiteral("files_total"), static_cast<int>(
+        std::count_if(m_items.cbegin(), m_items.cend(),
+                      [](const Item& item) { return item.category != Mods; })));
     // An empty "mods" block would make push.py remove every mod from the pack
     // (anything missing from "keep" is deleted). When the author unticked the
     // whole category, leave the pack's mods alone instead.
@@ -3000,7 +3063,12 @@ void BerryPublishPage::openSnapshots()
         dialog.accept();
         setActiveSnapshot(name);
     });
-    connect(work, &QPushButton::clicked, &dialog, [this, list, &dialog] {
+    // «Работать с этим» restarts the window on another snapshot. The request
+    // is carried out after the dialog has returned: reopening the window while
+    // this one still ran inside the dialog's own event loop closed the editor
+    // under that loop, and the window went away with it.
+    QString workName;
+    connect(work, &QPushButton::clicked, &dialog, [this, list, &dialog, &workName] {
         QTreeWidgetItem* row = list->currentItem();
         if (!row)
             return;
@@ -3010,11 +3078,9 @@ void BerryPublishPage::openSnapshots()
         // and that instance's `minecraft` is a junction to one snapshot's build.
         // Selecting a snapshot must therefore move the whole window, not only
         // this page: the editor reopens on the chosen build and every install
-        // from Prism's catalog lands there. The restart happens in main after
-        // Prism's event loop has returned, so the next window never races this
-        // one for the editor's data folder.
+        // from Prism's catalog lands there.
         if (!m_selfTestMode) {
-            workOnSnapshot(name);
+            workName = name;
             return;
         }
         // The picker has to show the same build the page now edits.
@@ -3031,6 +3097,11 @@ void BerryPublishPage::openSnapshots()
 
     fill();
     dialog.exec();
+
+    // The dialog has returned and the page is still intact: the restart is a
+    // plain request now instead of one made under the dialog's modal loop.
+    if (!workName.isEmpty())
+        workOnSnapshot(workName);
 }
 
 void BerryPublishPage::snapshotBuildNow()
@@ -3125,11 +3196,28 @@ void BerryPublishPage::workOnSnapshot(const QString& name)
 {
     if (name.isEmpty())
         return;
+    // The restarted window takes the build it edits from the module state; the
+    // chosen snapshot has to survive the restart or the page would reopen on
+    // the previous build while the window is bound to this one.
+    m_build = name;
+    saveState();
     // The mods and shaders pages write into `<instance>/minecraft`, a junction
     // to one snapshot's build: the window itself has to move, not only this
     // page. Main starts the next window after Prism's event loop has returned,
     // so the new process never races this one for the editor's data folder.
     berry::requestEditorSnapshot(name);
+
+    // Close the window the way its «Закрыть» button does, queued, rather than
+    // quitting the application from inside this click (or the dialog's own
+    // event loop): a quit there took the window and the page away while the
+    // dialog was still on the stack and the editor crashed instead of
+    // reopening. The queued close returns to the event loop first, then
+    // Prism's normal window-close path saves the build and main starts the
+    // next editor on the requested snapshot.
+    if (auto* top = window()) {
+        QMetaObject::invokeMethod(top, &QWidget::close, Qt::QueuedConnection);
+        return;
+    }
     QCoreApplication::quit();
 }
 
@@ -3153,8 +3241,13 @@ bool BerryPublishPage::deleteSnapshot(const QString& name, bool interactive)
     // reports no active build. The newest remaining snapshot takes over, the
     // same one the list shows first.
     const QVector<BackupEntry> remaining = readBackups(QDir(root));
-    if (wasActive && !remaining.isEmpty() && !writeActiveSnapshot(remaining.first().name))
-        berry::logEditorStart(QStringLiteral("delete %1: active.json not written").arg(name));
+    if (wasActive) {
+        // An empty name clears the mark: a deleted build must never stay "the
+        // one players are on", even when it was the last snapshot.
+        const QString next = remaining.isEmpty() ? QString() : remaining.first().name;
+        if (!writeActiveSnapshot(next))
+            berry::logEditorStart(QStringLiteral("delete %1: active.json not written").arg(name));
+    }
 
     const QString shown = QString::fromUtf8(qgetenv("BERRY_DEVTOOLS_SNAPSHOT_NAME"));
     if (shown.isEmpty() || name != shown)
@@ -3270,10 +3363,10 @@ void BerryPublishPage::updateBuildBar()
         m_buildNote->setText(snapshot
                                  ? tr("Правишь готовую сборку: всё, что добавишь или уберёшь здесь, при "
                                       "публикации уйдёт игрокам и на сервер. «Опубликовать» отправляет этот "
-                                      "снапшот целиком.")
+                                      "снапшот целиком и сам поднимает версию.")
                                  : tr("Правишь живой пак: список сравнивает инстанс с паком, а «Опубликовать» "
-                                      "собирает сборку из инстанса. Выбери снапшот, чтобы работать с уже "
-                                      "выпущенной сборкой."));
+                                      "собирает сборку из инстанса; снятая галочка удалит файл у игроков. "
+                                      "Выбери снапшот, чтобы работать с уже выпущенной сборкой."));
     }
     if (m_addToBuild)
         m_addToBuild->setEnabled(!m_publishing && !root.isEmpty());
@@ -3312,8 +3405,8 @@ bool BerryPublishPage::addFileToBuild(const QString& path, const QString& folder
                 *error = tr("замена отменена");
             return false;
         }
-        // A snapshot holds hard links to the pack: removing the name first is
-        // what keeps the pack's copy untouched when the replacement is written.
+        // Remove the name first: a replacement is a new file, and nothing the
+        // old name held on disk is written through.
         if (!QFile::remove(target))
             return refuse(tr("Не удалось заменить %1: файл занят.").arg(QDir::toNativeSeparators(target)));
     }
@@ -3432,7 +3525,8 @@ void BerryPublishPage::installFromModrinth(const QString& slug, std::function<vo
     // index.toml at all, so it is seeded once from the live pack; packwiz then
     // owns it like in any other pack folder.
     const QString buildIndex = QDir(root).filePath(QStringLiteral("index.toml"));
-    if (!QFileInfo::exists(buildIndex)) {
+    const bool needRefresh = !QFileInfo::exists(buildIndex);
+    if (needRefresh) {
         const QString packIndex = QDir(m_packRoot).filePath(QStringLiteral("index.toml"));
         if (!QFileInfo::exists(packIndex) || !QFile::copy(packIndex, buildIndex)) {
             setStatus(tr("В снапшоте нет index.toml, и взять его из пака не удалось: установка с Modrinth "
@@ -3496,7 +3590,6 @@ void BerryPublishPage::installFromModrinth(const QString& slug, std::function<vo
 
     // A snapshot's folder has no index.toml until packwiz writes one, and
     // "add" refuses to work on a pack without it. Phase 1 refreshes, 2 adds.
-    const bool needRefresh = !QFileInfo::exists(QDir(root).filePath(QStringLiteral("index.toml")));
     process->setProperty("phase", needRefresh ? 1 : 2);
 
     auto startPhase = [process, packwiz, slug](int phase) {
@@ -3614,13 +3707,21 @@ QString BerryPublishPage::reviewOperation(const QString& spec)
         return error.isEmpty() ? tr("файл не добавлен") : error;
     }
     if (action == QLatin1String("download") || action == QLatin1String("modrinth")) {
-        bool ok = false;
-        QString error;
-        QEventLoop loop;
-        const auto done = [&loop, &ok, &error](bool success, const QString& message) {
-            ok = success;
-            error = message;
-            loop.quit();
+        // The callback may arrive after the guard below gives up, so the wait
+        // state lives on the heap and the callbacks keep it alive: capturing
+        // stack references would touch dead memory on a slow download.
+        struct Wait {
+            QEventLoop loop;
+            bool ok = false;
+            bool finished = false;
+            QString error;
+        };
+        auto wait = std::make_shared<Wait>();
+        const auto done = [wait](bool success, const QString& message) {
+            wait->ok = success;
+            wait->error = message;
+            wait->finished = true;
+            wait->loop.quit();
         };
         if (action == QLatin1String("download"))
             downloadIntoBuild(second, first, done);
@@ -3631,11 +3732,13 @@ QString BerryPublishPage::reviewOperation(const QString& spec)
         QTimer guard;
         guard.setSingleShot(true);
         guard.setInterval(180000);
-        QObject::connect(&guard, &QTimer::timeout, &loop, &QEventLoop::quit);
+        QObject::connect(&guard, &QTimer::timeout, this, [wait] { wait->loop.quit(); });
         guard.start();
-        loop.exec();
-        if (!ok)
-            return error.isEmpty() ? tr("операция не сообщила результат") : error;
+        wait->loop.exec();
+        if (!wait->finished)
+            return tr("операция не ответила за 180 с");
+        if (!wait->ok)
+            return wait->error.isEmpty() ? tr("операция не сообщила результат") : wait->error;
         return QString();
     }
     if (action == QLatin1String("remove")) {
@@ -3948,6 +4051,8 @@ void BerryPublishPage::refreshAll()
     if (m_publishing)
         return;
     loadState();
+    refreshBuilds();
+    updateSnapshotsButton();
     scan();
     populate();
     loadClients();

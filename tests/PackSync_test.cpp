@@ -87,6 +87,26 @@ class PackSyncTest : public QObject {
         QVERIFY(!QFileInfo::exists(QDir(dir.path()).filePath(QStringLiteral("config/jei.toml.new"))));
     }
 
+    /// Quest chapters are content, not settings: a chapter the game rewrote
+    /// locally is replaced in place instead of leaving a ".new" sidecar, so
+    /// players get the pack's layout after the next sync.
+    void questChapterIsReplacedInPlace()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString chapter = QStringLiteral("config/ftbquests/quests/chapters/first_steps.snbt");
+        QVERIFY(writeFile(dir.path(), chapter, "old layout"));
+
+        QHash<QString, berry::PackSync::Entry> entries;
+        entries.insert(chapter, entryFor("new layout"));
+
+        const auto plan = berry::PackSync::planFor(dir.path(), entries, {});
+
+        QCOMPARE(jobPaths(plan), QStringList{ chapter });
+        QCOMPARE(plan.jobs.first().sidecar, false);
+        QVERIFY(!QFileInfo::exists(QDir(dir.path()).filePath(chapter + QStringLiteral(".new"))));
+    }
+
     /// A config the pack shipped and the player did not touch is replaced in
     /// place: the state file still holds the pack's own hash.
     void untouchedConfigIsLeftAlone()

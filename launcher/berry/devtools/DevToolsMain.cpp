@@ -322,6 +322,7 @@ int main(int argc, char* argv[])
     // Without it, the snapshot players and the server get is opened.
     QString snapshot;
     QString page;
+    qint64 previousEditor = 0;
     for (int index = 1; index < argc; ++index) {
         const QString argument = QString::fromLocal8Bit(argv[index]);
         if ((argument == QLatin1String("--snapshot") || argument == QLatin1String("-s")) && index + 1 < argc)
@@ -330,6 +331,22 @@ int main(int argc, char* argv[])
         // option Prism has for its instance window, forwarded below.
         else if (argument == QLatin1String("--page") && index + 1 < argc)
             page = QString::fromLocal8Bit(argv[++index]);
+        // The editor this window replaces, when main restarts it on another
+        // snapshot. Waiting for it to exit keeps its last writes (instance.cfg
+        // and the component list) out of the build this window prepares.
+        else if (argument == QLatin1String("--after") && index + 1 < argc)
+            previousEditor = QString::fromLocal8Bit(argv[++index]).toLongLong();
+    }
+
+    // A restart starts before the editor it replaces has finished closing.
+    // Prism writes instance.cfg and the component list on the way out, and
+    // those writes would land in the snapshot this window has just bound: the
+    // new window opened on the old build's name and was closed under it
+    // instead of staying up. The wait is bounded, so a wedged old process
+    // cannot keep the editor from opening at all.
+    if (previousEditor > 0) {
+        for (int wait = 0; wait < 600 && processAlive(previousEditor); ++wait)
+            QThread::msleep(50);
     }
 
     const QString devToolsDir =
@@ -404,11 +421,16 @@ int main(int argc, char* argv[])
         // This process is alive until the new window replaces it, and the next
         // editor would read this pid, take the window for one of another
         // snapshot and kill it on the way out. The window is closed, so the
-        // file can go first.
+        // file can go first. The new process gets this pid and waits for it,
+        // so the build is prepared only after the last write of this one.
         QFile::remove(editorPidFile());
         QFile::remove(editorTagFile());
         berry::logEditorStart(QStringLiteral("restart on snapshot %1").arg(next));
-        QProcess::startDetached(exePath, { QStringLiteral("--snapshot"), next }, exeDir);
+        QProcess::startDetached(exePath,
+                                { QStringLiteral("--snapshot"), next,
+                                  QStringLiteral("--after"),
+                                  QString::number(QCoreApplication::applicationPid()) },
+                                exeDir);
     }
     return result;
 }

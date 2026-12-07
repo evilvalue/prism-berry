@@ -161,6 +161,12 @@ bool isBerryOwnedConfig(const QString& path)
     // The token and the pending link are player credentials, not settings.
     if (lower.contains(QLatin1String("token")) || lower.contains(QLatin1String("link")))
         return false;
+    // The quest book is content, not a setting. FTB Quests rewrites the chapter
+    // files on world save, which makes every local copy look player-edited; the
+    // usual rule would leave each update as "<file>.new" and players would keep
+    // the old layout forever. The pack owns this folder and replaces it in place.
+    if (lower.startsWith(QLatin1String("config/ftbquests/quests/")))
+        return true;
     return lower.startsWith(QLatin1String("config/berryauth")) || lower.startsWith(QLatin1String("config/berrytrip"));
 }
 }

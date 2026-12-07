@@ -197,9 +197,10 @@ QString activeSnapshotName(const QString& devToolsDir)
             newestTime = snapshot.lastModified();
         }
     }
-    if (!newest.isEmpty())
-        berry::logEditorStart(QStringLiteral("active snapshot %1 is gone; opening %2")
-                                  .arg(name.isEmpty() ? QStringLiteral("(none)") : name, newest));
+    // Only a real mark that no longer resolves is worth a log line: a module
+    // that simply never had active.json just opens its newest build.
+    if (!name.isEmpty() && !newest.isEmpty())
+        berry::logEditorStart(QStringLiteral("active snapshot %1 is gone; opening %2").arg(name, newest));
     return newest;
 }
 

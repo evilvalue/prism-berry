@@ -1665,9 +1665,13 @@ void Panel::installMissingOptionalMods()
         if (!ok) {
             // The author's default could not be fetched: remember it as off so
             // the launcher does not retry the same download on every launch.
+            // A companion has no own switch, so a failed download must not
+            // restart the same attempt in a loop within this session.
             Tweaks::setModEnabled(missing, false);
             if (m_settingsStatus)
                 m_settingsStatus->setText(tr("%1: %2").arg(missing.label, error));
+            if (!missing.companion.isEmpty())
+                return;
         } else {
             Tweaks::applyAll();
             rebuildModSwitches();
@@ -1687,7 +1691,11 @@ void Panel::rebuildModSwitches()
     // The list lives in the pack: it changes when the author adds or removes an
     // optional mod. Rebuild only when the list itself changed, otherwise just
     // refresh the ticks (and never index past the switches we actually made).
-    const QVector<Tweaks::Mod> mods = Tweaks::mods();
+    QVector<Tweaks::Mod> mods;
+    for (const Tweaks::Mod& mod : Tweaks::mods()) {
+        if (!mod.hidden())
+            mods.append(mod);
+    }
     QString signature;
     for (const Tweaks::Mod& mod : mods)
         signature += mod.key + QLatin1Char('|') + mod.label + QLatin1Char('|') + mod.hint +
@@ -1736,6 +1744,9 @@ void Panel::rebuildModSwitches()
                         m_settingsStatus->setText(tr("%1 включён").arg(mod.label));
                     }
                     applyTweaks(mod.label);
+                    // Hidden companions follow this switch, so fetch them now
+                    // instead of waiting for the next launcher start.
+                    installMissingOptionalMods();
                 });
                 return;
             }
