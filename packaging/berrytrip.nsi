@@ -44,6 +44,39 @@ VIAddVersionKey "LegalCopyright" "GPL-3.0; based on Prism Launcher"
 !insertmacro MUI_LANGUAGE "Russian"
 !insertmacro MUI_LANGUAGE "English"
 
+; An open launcher keeps Qt6Core.dll mapped, and the copy then stops with
+; "Не удалось открыть файл для записи". The auto-update starts this installer
+; and quits right after, so wait for that exit first. If the launcher stays
+; open (tray icon, manual start), ask the player to close it.
+Var LauncherWaits
+
+Function .onInit
+  ${IfNot} ${FileExists} "$INSTDIR\berrytrip.exe"
+    Return
+  ${EndIf}
+  StrCpy $LauncherWaits 0
+  check_launcher:
+    ClearErrors
+    FileOpen $0 "$INSTDIR\berrytrip.exe" a
+    ${IfNot} ${Errors}
+      FileClose $0
+      Return
+    ${EndIf}
+    IntCmp $LauncherWaits 20 ask_launcher sleep_launcher ask_launcher
+  sleep_launcher:
+    Sleep 500
+    IntOp $LauncherWaits $LauncherWaits + 1
+    Goto check_launcher
+  ask_launcher:
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION|MB_TOPMOST \
+      "BerryTrip ещё запущен.$\r$\n$\r$\nЗакрой лаунчер (и его значок в трее) и нажми «Повтор»." \
+      IDRETRY retry_launcher
+    Abort
+  retry_launcher:
+    StrCpy $LauncherWaits 0
+    Goto check_launcher
+FunctionEnd
+
 Section "BerryTrip" SEC01
   SetShellVarContext current
   SetOutPath "$INSTDIR"
