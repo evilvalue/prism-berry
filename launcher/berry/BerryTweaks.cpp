@@ -744,14 +744,31 @@ void Tweaks::applyAll()
     for (const Mod& mod : mods())
         setEnabled(mod.prefixes, modEnabled(mod));
 
-    // Required client-side mods: always back in mods/, never toggled by the
-    // resource-pack switch (an earlier build moved the entity model/texture
-    // mods to berry-off with the packs, which left them disabled forever).
+    // Required client-side mods: always back in mods/. The entity model and
+    // texture mods are not here any more: they only serve the shipped packs
+    // and follow the resource-pack switch below.
     for (const QString& locked : { QStringLiteral("journeymap"), QStringLiteral("immersive_paintings"),
-                                   QStringLiteral("emotecraft"), QStringLiteral("notenoughanimations"),
-                                   QStringLiteral("entity_model_features"),
-                                   QStringLiteral("entity_texture_features") })
+                                   QStringLiteral("emotecraft"), QStringLiteral("notenoughanimations") })
         setEnabled({ locked }, true);
+
+    // Mods that exist only for the shipped resource packs. FreshAnimations and
+    // its patches need EMF and ETF for their 3D entity models and textures,
+    // the OptiFine CTM and colour files of Nature X and Stay True need
+    // Continuity (plus our FramedBlocks compat) and Polytone for colormaps.
+    // With the packs off they are moved to berry-off too, so the client does
+    // not load that machinery for nothing. This runs on every launch, so the
+    // jars return with the switch.
+    const bool packsOn = packsEnabled();
+    for (const QString& packOnly : { QStringLiteral("entity_model_features"),
+                                     QStringLiteral("entity_texture_features"),
+                                     QStringLiteral("continuity"),
+                                     QStringLiteral("berry-continuity-framedblocks"),
+                                     QStringLiteral("polytone") })
+        setEnabled({ packOnly }, packsOn);
+
+    // Shaders off means no Iris: the jar waits in berry-off and comes back
+    // with the switch. Sodium keeps rendering on its own without it.
+    setEnabled({ QStringLiteral("iris") }, shadersEnabled());
 
     // Resource packs and shaders are written only when the launcher toggle
     // changes. Rewriting them on every launch also reverted the choices the
@@ -774,9 +791,9 @@ void Tweaks::applyAll()
         if (apply(value))
             settings.setValue(appliedKey, value);
     };
-    applyIfChanged(QStringLiteral("packs"), packsEnabled(), QStringLiteral("options.txt"),
+    applyIfChanged(QStringLiteral("packs"), packsOn, QStringLiteral("options.txt"),
                    [](bool value) { return applyPacks(value); });
-    if (packsEnabled()) {
+    if (packsOn) {
         ensureTranslationPack();
         ensureQuestPacks();
     }
