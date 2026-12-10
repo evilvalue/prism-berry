@@ -883,6 +883,50 @@ int Tweaks::offCount()
     return jarsIn(offDir()).size();
 }
 
+QStringList Tweaks::removeForeignMods(const QStringList& shippedJars)
+{
+    // An empty manifest answer must never wipe the folder: the caller only
+    // gets here after a pass that read the pack, and a pass without jars is a
+    // broken pack, not an empty one.
+    if (shippedJars.isEmpty())
+        return {};
+
+    const QString dir = modsDir();
+    if (dir.isEmpty() || !QDir(dir).exists())
+        return {};
+
+    // The pack ships jars under the author's own names; the optional client
+    // mods have their own file names and toggles match by prefix. Both forms
+    // keep a jar: deleting a mod the player still needs breaks the build.
+    QStringList keepFiles = shippedJars;
+    QStringList keepPrefixes;
+    for (const Mod& mod : mods()) {
+        if (!mod.filename.isEmpty())
+            keepFiles.append(mod.filename);
+        keepPrefixes.append(mod.prefixes);
+    }
+
+    QStringList removed;
+    for (const QString& name : jarsIn(dir)) {
+        bool keep = false;
+        for (const QString& wanted : keepFiles) {
+            if (wanted.compare(name, Qt::CaseInsensitive) == 0) {
+                keep = true;
+                break;
+            }
+        }
+        if (!keep && !keepPrefixes.isEmpty() && matchesPrefix(name, keepPrefixes))
+            keep = true;
+        if (keep)
+            continue;
+        if (QFile::remove(QDir(dir).filePath(name))) {
+            qInfo().noquote() << QStringLiteral("BerryTrip: удалён лишний мод %1").arg(name);
+            removed.append(name);
+        }
+    }
+    return removed;
+}
+
 QString Tweaks::resetConfigs()
 {
     const QString root = gameDir();

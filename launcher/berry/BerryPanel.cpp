@@ -1494,6 +1494,12 @@ void Panel::startSync()
             m_status->setText(tr("Применяю настройки…"));
             QTimer::singleShot(0, this, [this] {
                 Tweaks::applyAll();
+                // Old builds left jars of mods the pack no longer ships, and a
+                // client with a mod the server does not have cannot join. The
+                // check before launch clears them out, so the folder always
+                // matches the pack the player is about to start.
+                const QStringList foreignMods =
+                    Tweaks::removeForeignMods(m_sync ? m_sync->shippedModJars() : QStringList());
                 // The sync may have brought a new berry-clients.json: pick up
                 // added and removed optional mods without a restart.
                 rebuildModSwitches();
@@ -1504,7 +1510,9 @@ void Panel::startSync()
                 m_syncFinished = true;
                 m_status->setStyleSheet(
                     QStringLiteral("color:%1; background:transparent;").arg(theme::Muted.name()));
-                m_status->setText(tr("Сборка готова"));
+                m_status->setText(foreignMods.isEmpty()
+                                      ? tr("Сборка готова")
+                                      : tr("Сборка готова — убрано лишних модов: %1").arg(foreignMods.size()));
                 installMissingOptionalMods();
                 refreshLaunch();
                 refreshDiagnostics();

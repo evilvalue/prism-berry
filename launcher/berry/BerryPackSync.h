@@ -51,6 +51,9 @@ class PackSync : public QObject {
     bool indexUnreachable() const { return m_indexUnreachable; }
     /// A previous sync left its state file, so the pack is installed.
     bool hasInstalledState() const;
+    /// File names of the jars the last pass found in the manifest (entries and
+    /// metafile payloads). Empty before the first pass.
+    QStringList shippedModJars() const;
     void abort();
     bool isRunning() const { return m_running; }
     /// True when the last finished() came from abort(), not from an error.
@@ -113,6 +116,9 @@ class PackSync : public QObject {
         /// the pack zip never downloaded them, so they were missing from the
         /// state file and a mod the pack dropped stayed in mods/ forever.
         QHash<QString, SavedFile> known;
+        /// Every jar the manifest puts into mods/, as pack paths. The check
+        /// before launch uses it to tell a pack mod from an old leftover.
+        QStringList shippedMods;
     };
 
     struct MetafileResult {
@@ -179,6 +185,8 @@ class PackSync : public QObject {
 
     QHash<QString, Entry> m_entries;
     QHash<QString, SavedFile> m_state;
+    /// Pack paths of the jars in mods/ the last pass saw in the manifest.
+    QStringList m_shippedMods;
     /// Metafile payloads (jars) installed during this pass, for saveState().
     QHash<QString, SavedFile> m_installed;
     QString m_statePath;

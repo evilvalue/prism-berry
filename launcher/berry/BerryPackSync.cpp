@@ -189,6 +189,7 @@ void PackSync::start()
 
     m_entries.clear();
     m_installed.clear();
+    m_shippedMods.clear();
     m_queue.clear();
     m_queuedPaths.clear();
     m_doneEntries.clear();
@@ -293,6 +294,18 @@ bool PackSync::hasInstalledState() const
     return QFileInfo::exists(QDir(m_root).filePath(QStringLiteral(".berry-sync.json")));
 }
 
+QStringList PackSync::shippedModJars() const
+{
+    // The cleanup only walks mods/, so the folder is not part of the answer.
+    QStringList names;
+    for (const QString& path : m_shippedMods) {
+        const QString name = QFileInfo(path).fileName();
+        if (!name.isEmpty() && !names.contains(name))
+            names.append(name);
+    }
+    return names;
+}
+
 void PackSync::parseIndex(const QByteArray& data)
 {
     toml::table index;
@@ -365,6 +378,7 @@ void PackSync::scanLocalFiles()
 
         for (const QString& error : plan.errors)
             fail(error);
+        m_shippedMods = plan.shippedMods;
         m_changes += plan.removed.size();
         for (const QString& path : plan.removed)
             qInfo().noquote() << QStringLiteral("BerryTrip sync: удалён %1").arg(path);
@@ -420,6 +434,12 @@ PackSync::Plan PackSync::buildPlan(const QString& root, const QHash<QString, Ent
     for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
         if (it->metafile)
             continue;
+
+        // Every jar the manifest puts into mods/, whether or not this folder
+        // already has it: the launch check keeps exactly these.
+        const QString lowerEntry = it.key().toLower();
+        if (lowerEntry.startsWith(QLatin1String("mods/")) && lowerEntry.endsWith(QLatin1String(".jar")))
+            plan.shippedMods.append(it.key());
 
         // parseIndex() already drops such an entry, but the plan itself must
         // never contain a write outside the game folder: it is the last place
@@ -561,6 +581,15 @@ PackSync::Plan PackSync::buildPlan(const QString& root, const QHash<QString, Ent
         job.hashFormat = it->hashFormat;
         job.hash = it->hash;
         add(job);
+    }
+
+    // Metafile payloads are not index entries, but they are just as much part
+    // of the pack's mods/ folder.
+    for (const QString& path : shippedPayloads) {
+        const QString lower = path.toLower();
+        if (lower.startsWith(QLatin1String("mods/")) && lower.endsWith(QLatin1String(".jar")) &&
+            !plan.shippedMods.contains(path))
+            plan.shippedMods.append(path);
     }
 
     // Files the pack shipped once and silently stopped listing. Only a file

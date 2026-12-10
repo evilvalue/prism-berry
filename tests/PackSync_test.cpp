@@ -168,6 +168,32 @@ class PackSyncTest : public QObject {
         QVERIFY(!QFileInfo::exists(QDir(dir.path()).filePath(QStringLiteral("mods/Old.jar"))));
     }
 
+    /// The launch check keeps exactly the jars the manifest ships: jars listed
+    /// as pack files and jars a metafile points at, but not configs and not the
+    /// ".pw.toml" metadata itself.
+    void shippedModJarsCoverEntriesAndMetafiles()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        const QByteArray metafile = "filename = \"Foo-1.0.jar\"\n"
+                                    "[download]\n"
+                                    "url = \"https://example.invalid/Foo-1.0.jar\"\n"
+                                    "hash = \"00\"\n"
+                                    "hash-format = \"sha256\"\n";
+        QVERIFY(writeFile(dir.path(), QStringLiteral(".berry/meta/mods/foo.pw.toml"), metafile));
+
+        QHash<QString, berry::PackSync::Entry> entries;
+        entries.insert(QStringLiteral("mods/bar.jar"), entryFor("bar"));
+        entries.insert(QStringLiteral("mods/foo.pw.toml"), entryFor(metafile, true));
+        entries.insert(QStringLiteral("config/jei.toml"), entryFor("config"));
+
+        auto plan = berry::PackSync::planFor(dir.path(), entries, {});
+        plan.shippedMods.sort();
+
+        QCOMPARE(plan.shippedMods, (QStringList{ QStringLiteral("mods/Foo-1.0.jar"), QStringLiteral("mods/bar.jar") }));
+    }
+
     /// A manifest may not write outside the game folder.
     void pathsOutsideTheInstanceAreRejected()
     {

@@ -58,6 +58,12 @@ class Tweaks {
     /// Moves jars, rewrites options.txt / iris.properties and fixes Distant Horizons.
     static void applyAll();
 
+    /// Deletes jars from mods/ that neither the server pack nor an optional
+    /// client mod provides: leftovers of older builds. A client with a mod the
+    /// server does not have cannot join the server. Returns the removed names.
+    /// An empty list of pack jars deletes nothing.
+    static QStringList removeForeignMods(const QStringList& shippedJars);
+
     /// Applies the author's forced options.txt lines once per published
     /// revision, so a player's own settings stay theirs until the pack
     /// deliberately changes that key again.
