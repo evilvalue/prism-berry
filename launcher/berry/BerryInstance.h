@@ -23,6 +23,12 @@ class InstanceSetup {
     /// Returns nullptr and fills `error` when the instance cannot be created.
     static MinecraftInstance* ensure(QString* error = nullptr);
 
+    /// Rewrites mmc-pack.json when it names another Minecraft or NeoForge
+    /// version. A client on an older loader is refused by the server with
+    /// "Incompatible client", and the file is only written on first install,
+    /// so old installations kept the old loader forever.
+    static void ensureComponents();
+
     /// Looks the instance up in the launcher's instance list.
     static MinecraftInstance* find();
 

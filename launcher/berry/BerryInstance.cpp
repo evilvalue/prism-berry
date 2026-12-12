@@ -9,7 +9,9 @@
 
 #include "berry/BerryInstance.h"
 
+#include <QDebug>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -137,6 +139,28 @@ bool InstanceSetup::writeInstanceFiles(const QString& root, QString* error)
         return false;
 
     return true;
+}
+
+void InstanceSetup::ensureComponents()
+{
+    const QString root = Config::instanceRoot();
+    if (root.isEmpty())
+        return;
+
+    const QString packPath = QDir(root).filePath(QStringLiteral("mmc-pack.json"));
+    const QByteArray wanted = componentManifest();
+
+    QFile file(packPath);
+    if (file.open(QIODevice::ReadOnly)) {
+        const QByteArray current = file.readAll();
+        file.close();
+        if (current == wanted)
+            return;
+    }
+
+    QString error;
+    if (!writeFile(packPath, wanted, &error))
+        qWarning().noquote() << QStringLiteral("BerryTrip: %1").arg(error);
 }
 
 MinecraftInstance* InstanceSetup::ensure(QString* error)

@@ -55,6 +55,17 @@ class Tweaks {
     static bool shadersEnabled();
     static void setShadersEnabled(bool enabled);
 
+    /// The low-end graphics preset. It is applied only when the player asks
+    /// for it: the current options.txt, sodium-options.json and
+    /// iris.properties are copied to berry-config-backup first, and turning
+    /// the preset off puts those files back. Key bindings are never touched.
+    static bool lowSettingsEnabled();
+    static bool setLowSettingsEnabled(bool enabled);
+
+    /// Whether maps explored by other players are shown in JourneyMap.
+    static bool sharedMapEnabled();
+    static bool setSharedMapEnabled(bool enabled);
+
     /// Moves jars, rewrites options.txt / iris.properties and fixes Distant Horizons.
     static void applyAll();
 
@@ -76,6 +87,12 @@ class Tweaks {
     /// An optional downloadable mod that is on by default is fetched on the
     /// first launch instead of waiting for the player to toggle it.
     static bool modPresent(const Mod& mod);
+
+    /// Whether an enabled downloadable mod must be (re)installed: the exact
+    /// file is missing, or an older version is there. Without this check a
+    /// player kept an old Distant Horizons or Turbo forever, and the server
+    /// rejected the mismatched version.
+    static bool modNeedsInstall(const Mod& mod);
 
     static int modCount();
     static int offCount();

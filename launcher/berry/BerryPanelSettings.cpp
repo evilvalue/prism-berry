@@ -36,6 +36,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QLocale>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -110,6 +111,33 @@ QWidget* Panel::buildSettings()
     });
     graphicsLayout->addWidget(m_packs);
     graphicsLayout->addWidget(m_shaders);
+
+    // One switch for a weak PC: the launcher keeps a copy of the player's own
+    // files and writes the preset only on request, so nothing changes by
+    // itself and the switch back restores exactly what was there before.
+    auto* low = new Switch(tr("Низкие настройки"), graphics);
+    low->setToolTip(tr("Для слабых ПК: дистанция 8, частицы минимум, облака и тени выкл, шейдеры выкл."));
+    low->setChecked(Tweaks::lowSettingsEnabled());
+    connect(low, &QCheckBox::toggled, this, [this, low](bool on) {
+        if (m_loading)
+            return;
+        if (!Tweaks::setLowSettingsEnabled(on)) {
+            QMessageBox::information(this, tr("Низкие настройки"),
+                                     on ? tr("Не удалось записать настройки. Закрой Minecraft и попробуй снова.")
+                                        : tr("Копия настроек не найдена. Включи режим заново."));
+            m_loading = true;
+            low->setChecked(Tweaks::lowSettingsEnabled());
+            m_loading = false;
+            return;
+        }
+        applyTweaks(on ? tr("Низкие настройки включены") : tr("Низкие настройки выключены"));
+    });
+    graphicsLayout->addWidget(low);
+    auto* lowHint = textLabel(tr("При включении сохраняется копия настроек графики и шейдеров. "
+                                  "Клавиши не меняются. Выключение вернёт копию."),
+                              12, QFont::Normal, theme::Dim, graphics);
+    lowHint->setWordWrap(true);
+    graphicsLayout->addWidget(lowHint);
     left->addWidget(graphics);
 
     m_modsCard = new Card(Card::Flat, content);
@@ -124,6 +152,33 @@ QWidget* Panel::buildSettings()
     modsLayout->addLayout(m_modGrid);
     left->addWidget(m_modsCard);
     rebuildModSwitches();
+
+    // Map sharing between players. The mod is not needed to join: without it
+    // the player just sees their own explored terrain.
+    auto* mapCard = new Card(Card::Flat, content);
+    auto* mapLayout = new QVBoxLayout(mapCard);
+    mapLayout->setContentsMargins(20, 18, 20, 18);
+    mapLayout->setSpacing(10);
+    mapLayout->addWidget(sectionTitle(tr("Карта"), mapCard));
+    auto* map = new Switch(tr("Показывать карту других игроков"), mapCard);
+    map->setChecked(Tweaks::sharedMapEnabled());
+    connect(map, &QCheckBox::toggled, this, [this](bool on) {
+        if (m_loading)
+            return;
+        if (!Tweaks::setSharedMapEnabled(on)) {
+            m_settingsStatus->setText(tr("Не удалось записать настройку карты."));
+            return;
+        }
+        applyTweaks(on ? tr("Карта других игроков включена") : tr("Карта других игроков выключена"));
+    });
+    mapLayout->addWidget(map);
+    auto* mapHint = textLabel(tr("Открытые другими игроками места на карте JourneyMap. Выключено: видна только своя карта. "
+                                  "Мод не обязателен для входа на сервер."),
+                              12, QFont::Normal, theme::Dim, mapCard);
+    mapHint->setWordWrap(true);
+    mapLayout->addWidget(mapHint);
+    left->addWidget(mapCard);
+
     left->addStretch(1);
     columns->addLayout(left, 1);
 

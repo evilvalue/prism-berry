@@ -687,6 +687,10 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
         return;
     }
 
+    // Old installations kept the loader version they were created with, and
+    // the server refuses a client on another NeoForge build. Pin ours.
+    InstanceSetup::ensureComponents();
+
     // BerryTrip launches Minecraft itself: Prism's console and its error
     // window must never appear behind the game.
     m_instance->settings()->set(QStringLiteral("ShowConsole"), false);
@@ -1655,7 +1659,7 @@ void Panel::installMissingOptionalMods()
     Tweaks::Mod missing;
     bool found = false;
     for (const Tweaks::Mod& mod : Tweaks::mods()) {
-        if (!mod.downloadable() || !Tweaks::modEnabled(mod) || Tweaks::modPresent(mod))
+        if (!Tweaks::modNeedsInstall(mod))
             continue;
         missing = mod;
         found = true;

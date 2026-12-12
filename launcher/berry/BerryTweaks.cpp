@@ -22,6 +22,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPair>
 #include <QSaveFile>
 #include <QSettings>
 
@@ -31,6 +32,11 @@
 #include "berry/BerryConfig.h"
 
 namespace berry {
+
+// Defined below, next to the file writers they belong to.
+bool setOptionValue(QStringList& lines, const QString& key, const QString& value);
+bool applyLowOptions(const QString& path);
+bool applyLowSodium(const QString& path);
 
 namespace {
 
@@ -248,14 +254,9 @@ void applyDistantHorizons()
     const QString configDir = QDir(gameDir()).filePath(QStringLiteral("config"));
     const QString configPath = QDir(configDir).filePath(QStringLiteral("DistantHorizons.toml"));
 
-    if (!QFileInfo::exists(configPath)) {
-        QDir().mkpath(configDir);
-        QFile bundled(QStringLiteral(":/berry/DistantHorizons.toml"));
-        if (bundled.open(QIODevice::ReadOnly)) {
-            writeLines(configPath, QString::fromUtf8(bundled.readAll()).split(QLatin1Char('\n')));
-        }
-    }
-
+    // Only the folder-name fix belongs here. Distant Horizons writes its own
+    // config; the old bundled file was the server config (a [server] section)
+    // and the client ignored it.
     QFile config(configPath);
     if (config.open(QIODevice::ReadOnly | QIODevice::Text)) {
         QStringList lines = QString::fromUtf8(config.readAll()).split(QLatin1Char('\n'));
@@ -383,17 +384,17 @@ QVector<Tweaks::Mod> builtinMods()
           { QStringLiteral("quick_skin") }, {}, {}, {}, {}, 0 },
         { QStringLiteral("distanthorizons"), QStringLiteral("Distant Horizons"),
           QStringLiteral("дальние чанки; по умолчанию выключен"), false, { QStringLiteral("distanthorizons") },
-          QStringLiteral("https://cdn.modrinth.com/data/uCdwusMi/versions/NDESCE0g/DistantHorizons-3.4.0-1.21.1-fabric-neoforge.jar"),
+          QStringLiteral("https://cdn.modrinth.com/data/uCdwusMi/versions/BoqqUsRP/DistantHorizons-3.4.1-1.21.1-fabric-neoforge.jar"),
           {},
-          QStringLiteral("e2b075a4f5279c15bd221ec4ed146b62e1c71977af653706a6891dddd3644864779603cafda6f93be97ec9d7e274b6dcc224e5b0a9ba8774b55ad0ae58e281a6"),
-          QStringLiteral("DistantHorizons-3.4.0-1.21.1-fabric-neoforge.jar"), 31246038, {} },
+          QStringLiteral("42c3f6ccb2b29f32e6c11d148dc5c2dae1e88df5571968807d089187ba765eee01b20d201bb0771054a731011c680820b29865ad38a7a57c77c0a04fcc236935"),
+          QStringLiteral("DistantHorizons-3.4.1-1.21.1-fabric-neoforge.jar"), 30175105, {} },
         { QStringLiteral("dhturbo"), QStringLiteral("Turbo for Distant Horizons"),
-          QStringLiteral("ускоряет генерацию LOD; включается вместе с Distant Horizons"), false,
+          QStringLiteral("ускоряет генерацию LOD и чинит обмен LOD в мультиплеере; включается вместе с Distant Horizons"), false,
           { QStringLiteral("dhturbo") },
-          QStringLiteral("https://cdn.modrinth.com/data/hPK04GEA/versions/KFUhXOE7/dhturbo-neoforge-1.21.1-1.6.3.jar"),
+          QStringLiteral("https://cdn.modrinth.com/data/hPK04GEA/versions/ohAZYQFQ/dhturbo-neoforge-1.21.1-1.6.5.jar"),
           {},
-          QStringLiteral("7880aa515e7434672f83e0472abe84aed761754e70ceb85ffe34ca4b7e11029e7cfc46e813f99dc1e0b5036ef5f04bfd8e79fc728269da9328ac650ba9afa3c2"),
-          QStringLiteral("dhturbo-neoforge-1.21.1-1.6.3.jar"), 505604, QStringLiteral("distanthorizons") },
+          QStringLiteral("2a23aeb1bf5c672c93fef1e2d7e4cbbec41c0296d64a47e17086e4a8b6ee4a03297a095fc4b93778888cf56109275d2427039cf030beb49d896206444c94c5b9"),
+          QStringLiteral("dhturbo-neoforge-1.21.1-1.6.5.jar"), 511781, QStringLiteral("distanthorizons") },
     };
 }
 
@@ -567,6 +568,120 @@ void Tweaks::setShadersEnabled(bool enabled)
     settings.setValue(QStringLiteral("tweaks/shaders"), enabled);
 }
 
+bool Tweaks::lowSettingsEnabled()
+{
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    return settings.value(QStringLiteral("tweaks/low"), false).toBool();
+}
+
+bool Tweaks::setLowSettingsEnabled(bool enabled)
+{
+    if (gameDir().isEmpty())
+        return false;
+
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    if (settings.value(QStringLiteral("tweaks/low"), false).toBool() == enabled)
+        return true;
+
+    const QString optionsPath = QDir(gameDir()).filePath(QStringLiteral("options.txt"));
+    const QString sodiumPath = QDir(gameDir()).filePath(QStringLiteral("config/sodium-options.json"));
+    const QString irisPath = QDir(gameDir()).filePath(QStringLiteral("config/iris.properties"));
+
+    if (!enabled) {
+        const QString backup = settings.value(QStringLiteral("tweaks/low_backup")).toString();
+        if (backup.isEmpty() || !QDir(backup).exists())
+            return false;
+
+        bool ok = true;
+        const auto restore = [&ok, &backup](const QString& relative, const QString& target) {
+            const QString from = QDir(backup).filePath(relative);
+            if (!QFileInfo::exists(from))
+                return;
+            if (QFileInfo::exists(target) && !QFile::remove(target)) {
+                ok = false;
+                return;
+            }
+            ok = ok && QFile::copy(from, target);
+        };
+        restore(QStringLiteral("options.txt"), optionsPath);
+        restore(QStringLiteral("config/sodium-options.json"), sodiumPath);
+        restore(QStringLiteral("config/iris.properties"), irisPath);
+        if (!ok)
+            return false;
+
+        settings.setValue(QStringLiteral("tweaks/low"), false);
+        return true;
+    }
+
+    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd_HH-mm-ss"));
+    const QString backup = QDir(QDir(Config::instanceRoot()).filePath(QStringLiteral("berry-config-backup")))
+                               .filePath(QStringLiteral("low-") + stamp);
+    if (!QDir().mkpath(QDir(backup).filePath(QStringLiteral("config"))))
+        return false;
+
+    const auto save = [&backup](const QString& relative) {
+        const QString source = QDir(gameDir()).filePath(relative);
+        if (!QFileInfo::exists(source))
+            return true;
+        return QFile::copy(source, QDir(backup).filePath(relative));
+    };
+    if (!save(QStringLiteral("options.txt")) || !save(QStringLiteral("config/sodium-options.json")) ||
+        !save(QStringLiteral("config/iris.properties")))
+        return false;
+
+    if (QFileInfo::exists(optionsPath) && !applyLowOptions(optionsPath))
+        return false;
+    if (QFileInfo::exists(sodiumPath) && !applyLowSodium(sodiumPath))
+        return false;
+    if (QFileInfo::exists(irisPath))
+        applyShaders(false);
+
+    settings.setValue(QStringLiteral("tweaks/low_backup"), backup);
+    settings.setValue(QStringLiteral("tweaks/low"), true);
+    return true;
+}
+
+bool Tweaks::sharedMapEnabled()
+{
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    return settings.value(QStringLiteral("tweaks/shared_map"), true).toBool();
+}
+
+bool Tweaks::setSharedMapEnabled(bool enabled)
+{
+    if (gameDir().isEmpty())
+        return false;
+
+    const QString path = QDir(gameDir()).filePath(QStringLiteral("config/jmsharedmaps-common.toml"));
+    QStringList lines;
+    QFile file(path);
+    if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        lines = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'));
+        file.close();
+    }
+
+    // The mod's common config is a flat TOML: one "enabled = ..." line.
+    QStringList rebuilt;
+    bool replaced = false;
+    for (const QString& line : lines) {
+        if (line.trimmed().startsWith(QLatin1String("enabled"))) {
+            rebuilt.append(QStringLiteral("enabled = ") + (enabled ? QStringLiteral("true") : QStringLiteral("false")));
+            replaced = true;
+        } else {
+            rebuilt.append(line);
+        }
+    }
+    if (!replaced)
+        rebuilt.append(QStringLiteral("enabled = ") + (enabled ? QStringLiteral("true") : QStringLiteral("false")));
+
+    if (!writeLines(path, rebuilt))
+        return false;
+
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    settings.setValue(QStringLiteral("tweaks/shared_map"), enabled);
+    return true;
+}
+
 /// Replaces one value under a TOML section, keeping the rest of the file that
 /// the mod wrote (comments, order, line endings) untouched.
 bool setTomlValue(const QString& path, const QString& section, const QString& key, const QString& value)
@@ -597,6 +712,82 @@ bool setTomlValue(const QString& path, const QString& section, const QString& ke
         return false;
     lines.insert(last + 1, QLatin1Char('\t') + key + QStringLiteral(" = ") + value);
     return writeLines(path, lines);
+}
+
+/// Replaces one "key:value" line of options.txt, or appends it when the key is
+/// not there yet. Other lines are never rewritten.
+bool setOptionValue(QStringList& lines, const QString& key, const QString& value)
+{
+    // Player key bindings live in the same file and are never ours to change.
+    if (key.startsWith(QLatin1String("key_")))
+        return false;
+    const QString line = key + QLatin1Char(':') + value;
+    for (QString& current : lines) {
+        if (current.startsWith(key + QLatin1Char(':'))) {
+            current = line;
+            return true;
+        }
+    }
+    lines.append(line);
+    return true;
+}
+
+/// Writes the low-end preset into options.txt. Only the keys below are
+/// replaced; every other line, including key bindings, stays as the player
+/// left it.
+bool applyLowOptions(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return false;
+    QStringList lines = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'));
+    file.close();
+
+    const QVector<QPair<QString, QString>> wanted{
+        { QStringLiteral("graphics"), QStringLiteral("fast") },
+        { QStringLiteral("renderDistance"), QStringLiteral("8") },
+        { QStringLiteral("simulationDistance"), QStringLiteral("6") },
+        { QStringLiteral("particles"), QStringLiteral("2") },
+        { QStringLiteral("renderClouds"), QStringLiteral("false") },
+        { QStringLiteral("biomeBlendRadius"), QStringLiteral("0") },
+        { QStringLiteral("entityDistanceScaling"), QStringLiteral("0.5") },
+        { QStringLiteral("mipmapLevels"), QStringLiteral("2") },
+        { QStringLiteral("entityShadows"), QStringLiteral("false") },
+        { QStringLiteral("maxFps"), QStringLiteral("60") },
+    };
+    for (const auto& pair : wanted)
+        setOptionValue(lines, pair.first, pair.second);
+
+    return writeLines(path, lines);
+}
+
+bool applyLowSodium(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return true;  // Sodium is not installed here; nothing to change.
+    QJsonParseError error{};
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &error);
+    file.close();
+    if (error.error != QJsonParseError::NoError || !document.isObject())
+        return false;
+
+    QJsonObject root = document.object();
+    QJsonObject quality = root.value(QStringLiteral("quality")).toObject();
+    quality.insert(QStringLiteral("leaves_quality"), QStringLiteral("FAST"));
+    quality.insert(QStringLiteral("weather_quality"), QStringLiteral("FAST"));
+    quality.insert(QStringLiteral("enable_vignette"), false);
+    root.insert(QStringLiteral("quality"), quality);
+
+    QSaveFile out(path);
+    if (!out.open(QIODevice::WriteOnly))
+        return false;
+    const QByteArray data = QJsonDocument(root).toJson(QJsonDocument::Compact);
+    if (out.write(data) != data.size() || !out.commit()) {
+        out.cancelWriting();
+        return false;
+    }
+    return true;
 }
 
 void ensureSolBerryLook()
@@ -744,6 +935,20 @@ void Tweaks::applyAll()
     for (const Mod& mod : mods())
         setEnabled(mod.prefixes, modEnabled(mod));
 
+    // A downloadable mod is shipped under its exact file name. When the author
+    // publishes a new version, the old jar stays in mods/ and NeoForge refuses
+    // to start with two jars of the same mod. Keep only the expected file.
+    for (const Mod& mod : mods()) {
+        if (mod.filename.isEmpty() || !modEnabled(mod))
+            continue;
+        for (const QString& name : jarsIn(modsDir())) {
+            if (name == mod.filename || !matchesPrefix(name, mod.prefixes))
+                continue;
+            if (moveFile(QDir(modsDir()).filePath(name), QDir(offDir()).filePath(name)))
+                qInfo().noquote() << QStringLiteral("BerryTrip: старая версия %1 убрана").arg(name);
+        }
+    }
+
     // Required client-side mods: always back in mods/. The entity model and
     // texture mods are not here any more: they only serve the shipped packs
     // and follow the resource-pack switch below.
@@ -871,6 +1076,22 @@ bool Tweaks::modPresent(const Mod& mod)
         }
     }
     return false;
+}
+
+bool Tweaks::modNeedsInstall(const Mod& mod)
+{
+    if (!mod.downloadable() || !modEnabled(mod))
+        return false;
+
+    const QString target = QDir(modsDir()).filePath(mod.filename);
+    if (!QFileInfo::exists(target))
+        return true;
+    if (mod.size > 0 && QFileInfo(target).size() != mod.size)
+        return true;
+    if (mod.sha512.isEmpty())
+        return false;
+    return QString::fromLatin1(hashFile(target, QCryptographicHash::Sha512).toHex())
+               .compare(mod.sha512, Qt::CaseInsensitive) != 0;
 }
 
 int Tweaks::modCount()
