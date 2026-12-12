@@ -567,10 +567,15 @@ void Tweaks::applyManagedOptions()
         // revision. Without it the value is only a default for a key the
         // player does not have yet, so a shipped option never undoes a choice
         // the player made in game.
-        const bool force = option.value(QStringLiteral("force")).toBool();
         const QString key = option.value(QStringLiteral("key")).toString().trimmed();
         if (key.isEmpty())
             continue;
+        // Key bindings are the player's own, always. A pack revision that
+        // forces them (and an old revision applied before the sync replaces
+        // berry-clients.json) wiped the binds players set in game, so a
+        // key_* entry may only fill a key that is missing.
+        const bool force = !key.startsWith(QLatin1String("key_")) &&
+                           option.value(QStringLiteral("force")).toBool();
         const QString wanted = option.value(QStringLiteral("value")).toString();
         const QString line = key + QLatin1Char(':') + wanted;
 
