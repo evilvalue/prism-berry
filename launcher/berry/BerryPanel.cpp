@@ -1969,9 +1969,15 @@ void Panel::onJoin()
     }
 
     Tweaks::applyAll();
-    auto target = std::make_shared<MinecraftTarget>(MinecraftTarget::parse(m_servers.at(index).address(), false));
-    if (!APPLICATION->launch(m_instance, LaunchMode::Normal, target))
+    // No auto-join: the client asked for the server before mods registered
+    // their network channels and NeoForge dropped it with "Клиент несовместим".
+    // The server sits in the game's own list (servers.dat), so the player
+    // joins from «Сетевая игра» after the game has finished loading.
+    if (!APPLICATION->launch(m_instance, LaunchMode::Normal)) {
         notice(tr("Запуск не удался — проверь аккаунт и Java."));
+        return;
+    }
+    notice(tr("Игра запускается. Сервер — в списке «Сетевая игра»."));
 }
 void Panel::notice(const QString& text)
 {
