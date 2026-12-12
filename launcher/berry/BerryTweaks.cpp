@@ -247,6 +247,30 @@ bool applyShaders(bool enabled)
     return writeLines(path, lines);
 }
 
+/// One set of Distant Horizons settings for every player. A client that kept
+/// 256 chunks of LODs with HIGH quality lags on a weak PC, and the mod's own
+/// updater replaces the jar the pack pinned, so the version stops matching the
+/// server. Keys are unique in the file, so they are patched by name.
+struct DhSetting {
+    const char* key;
+    const char* value;
+};
+
+constexpr DhSetting DH_SETTINGS[] = {
+    { "realTimeUpdateDistanceRadiusInChunks", "128" },
+    { "maxGenerationRequestDistance", "1024" },
+    { "maxSyncOnLoadRequestDistance", "1024" },
+    { "enableAutoUpdater", "false" },
+    { "enableSilentUpdates", "false" },
+    { "enableAntiAliasing", "false" },
+    { "enableSsao", "false" },
+    { "lodChunkRenderDistanceRadius", "128" },
+    { "horizontalQuality", "\"MEDIUM\"" },
+    { "verticalQuality", "\"MEDIUM\"" },
+    { "transparency", "\"FAKE\"" },
+    { "lodBiomeBlending", "2" },
+};
+
 /// DH names LOD folders after the server; Cyrillic names make paths longer than
 /// Windows can open, so force IP_ONLY and move old percent-encoded folders over.
 void applyDistantHorizons()
@@ -254,9 +278,15 @@ void applyDistantHorizons()
     const QString configDir = QDir(gameDir()).filePath(QStringLiteral("config"));
     const QString configPath = QDir(configDir).filePath(QStringLiteral("DistantHorizons.toml"));
 
-    // Only the folder-name fix belongs here. Distant Horizons writes its own
-    // config; the old bundled file was the server config (a [server] section)
-    // and the client ignored it.
+    const bool dhInstalled =
+        !QDir(modsDir()).entryList({ QStringLiteral("DistantHorizons*") }, QDir::Files).isEmpty();
+    if (!dhInstalled)
+        return;
+
+    // A new client has no file yet: Distant Horizons writes it on the first
+    // launch, and the next launcher start patches it. A bundled full file is
+    // not used on purpose, it would also pin machine-dependent values such as
+    // the thread count.
     QFile config(configPath);
     if (config.open(QIODevice::ReadOnly | QIODevice::Text)) {
         QStringList lines = QString::fromUtf8(config.readAll()).split(QLatin1Char('\n'));
@@ -264,15 +294,23 @@ void applyDistantHorizons()
 
         bool changed = false;
         for (QString& line : lines) {
-            if (!line.trimmed().toLower().startsWith(QStringLiteral("serverfoldernamemode")))
+            const QString trimmed = line.trimmed();
+            if (trimmed.startsWith(QLatin1Char('#')) || trimmed.startsWith(QLatin1Char('[')))
                 continue;
             const int equals = line.indexOf(QLatin1Char('='));
             if (equals < 0)
                 continue;
-            if (line.mid(equals + 1).trimmed().compare(QStringLiteral("\"IP_ONLY\""), Qt::CaseInsensitive) == 0)
-                continue;
-            line = line.left(equals + 1) + QStringLiteral(" \"IP_ONLY\"");
-            changed = true;
+            const QString key = line.left(equals).trimmed();
+            for (const DhSetting& setting : DH_SETTINGS) {
+                if (key != QLatin1String(setting.key))
+                    continue;
+                const QString wanted = line.left(equals + 1) + QLatin1Char(' ') + QLatin1String(setting.value);
+                if (line != wanted) {
+                    line = wanted;
+                    changed = true;
+                }
+                break;
+            }
         }
         if (changed)
             writeLines(configPath, lines);
