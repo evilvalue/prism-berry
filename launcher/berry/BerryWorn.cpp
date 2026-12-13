@@ -125,6 +125,26 @@ QString prettify(const QString& path)
     return out.join(' ');
 }
 
+/// Модель ждёт раскладку 64x32 по пикселям. Картинку другого размера
+/// (например, 128x64) приводим к ней, иначе UV попадут в чужой кусок.
+QImage normalizedArmor(const QImage& image)
+{
+    if (image.isNull())
+        return {};
+    if (image.width() == 64 && image.height() == 32)
+        return image;
+    return image.scaled(64, 32, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+}
+
+/// Моды кладут оба слоя в один файл: первые 32 строки — слой 1, вторые 32 —
+/// слой 2, ниже — части своей модели.
+QImage stackedLayer(const QImage& image, int layer)
+{
+    if (image.isNull() || image.width() != 64 || image.height() < 64)
+        return {};
+    return image.copy(0, layer == 2 ? 32 : 0, 64, 32);
+}
+
 QString translatedName(const QString& ns, const QString& path)
 {
     // Кэш общий для всех потоков: имена готовятся и в фоне, и в UI.
@@ -265,28 +285,44 @@ QImage wornArmorTexture(const QString& id, int layer)
         }
     }
 
+    // Имена, которые встречаются у модов: со слоем в имени (ванильный стиль)
+    // и без него (один файл на все части: botania, armoroftheages).
+    struct Candidate {
+        QString file;
+        bool explicitLayer;
+    };
+    QVector<Candidate> names;
     for (const QString& base : bases) {
-        const QStringList names{
-            QStringLiteral("%1_layer_%2").arg(base).arg(layer),
-            QStringLiteral("%1_armor_layer_%2").arg(base).arg(layer),
-        };
-        for (const QString& name : names) {
-            for (const QString& folder : { QStringLiteral("models/armor"), QStringLiteral("armor"),
-                                           QStringLiteral("entity/equipment/humanoid") }) {
-                const QByteArray data =
-                    readAssetByNamespace(ns, QStringLiteral("assets/%1/textures/%2/%3.png").arg(ns, folder, name));
-                if (data.isEmpty())
-                    continue;
-                QImage image = QImage::fromData(data);
-                if (image.isNull())
-                    continue;
-                // Модель ждёт раскладку 64x32 по пикселям: картинку другого
-                // размера (например, 128x64) приводим к ней, иначе UV попадут
-                // в чужой кусок и броня выйдет мусором.
-                if (image.width() != 64 || image.height() != 32)
-                    image = image.scaled(64, 32, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        names.append({ QStringLiteral("%1_layer_%2").arg(base).arg(layer), true });
+        names.append({ QStringLiteral("%1_armor_layer_%2").arg(base).arg(layer), true });
+        names.append({ QStringLiteral("armor_%1").arg(base), false });
+        names.append({ base, false });
+    }
+
+    static const QStringList folders{
+        QStringLiteral("models/armor"), QStringLiteral("model"),     QStringLiteral("models"),
+        QStringLiteral("armor"),        QStringLiteral("entity/equipment/humanoid"),
+    };
+
+    for (const Candidate& candidate : names) {
+        for (const QString& folder : folders) {
+            const QByteArray data = readAssetByNamespace(
+                ns, QStringLiteral("assets/%1/textures/%2/%3.png").arg(ns, folder, candidate.file));
+            if (data.isEmpty())
+                continue;
+            const QImage image = QImage::fromData(data);
+            if (image.isNull())
+                continue;
+            if (candidate.explicitLayer)
+                return normalizedArmor(image);
+            // Файл без слоя в имени: либо готовая раскладка 64x32, либо оба
+            // слоя в одном файле. Остальное — части своей модели мода, по
+            // ванильной раскладке их не нарисовать.
+            if (image.width() == 64 && image.height() == 32)
                 return image;
-            }
+            const QImage stacked = stackedLayer(image, layer);
+            if (!stacked.isNull())
+                return stacked;
         }
     }
     return {};
