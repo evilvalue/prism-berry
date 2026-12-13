@@ -416,6 +416,13 @@ void TelegramAuth::postAuth(const QString& path, const QJsonObject& body,
     });
 }
 
+void TelegramAuth::fetchProfile(const QString& nick,
+                                const std::function<void(int, const QByteArray&, const QString&)>& done)
+{
+    // Не секрет и не меняет аккаунт: только чтение того, что надето на сервере.
+    postAuth(QStringLiteral("/profile"), QJsonObject{ { "nick", nick } }, done);
+}
+
 void TelegramAuth::requestLink(const QString& nick)
 {
     m_busy = true;

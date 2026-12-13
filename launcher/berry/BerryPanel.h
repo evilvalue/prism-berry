@@ -14,8 +14,10 @@
 #include <QWidget>
 
 class QGridLayout;
+class QHBoxLayout;
 
 #include "berry/BerryServers.h"
+#include "berry/BerryWorn.h"
 
 class QButtonGroup;
 class QComboBox;
@@ -78,6 +80,13 @@ class Panel : public QWidget {
     QWidget* page(QWidget* content);
 
     void refreshAuth();
+    /// Ник, за которым закреплён вход (пустой, пока входа нет).
+    QString currentNick() const;
+    /// Тянет с сервера надетые вещи и обновляет карточку под моделью.
+    void refreshWorn();
+    void rebuildWorn();
+    /// Накладывает надетую броню на 3D-модель, если у вещи обычная текстура.
+    void applyWornArmor();
     /// One-off note under the nick (server message, copied link, validation).
     /// It wins over the state text until the attempt finishes.
     void authNote(const QString& text, const QColor& color);
@@ -196,6 +205,15 @@ class Panel : public QWidget {
     bool m_optionalInstallRunning = false;
 
     Skin3D* m_skinPreview = nullptr;
+    QWidget* m_wornBox = nullptr;
+    QLabel* m_wornCaption = nullptr;
+    QHBoxLayout* m_wornArmorRow = nullptr;
+    QHBoxLayout* m_wornCurioRow = nullptr;
+    QVector<WornPiece> m_worn;
+    QString m_wornNick;
+    QString m_wornError;
+    bool m_wornBusy = false;
+    bool m_wornLoaded = false;
     Skin3D* m_skinPagePreview = nullptr;
     QLabel* m_skinName = nullptr;
     QLabel* m_skinStatus = nullptr;

@@ -31,6 +31,10 @@
 #include "Application.h"
 #include "berry/BerryConfig.h"
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 namespace berry {
 
 // Defined below, next to the file writers they belong to.
@@ -41,11 +45,64 @@ bool applyLowSodium(const QString& path);
 namespace {
 
 constexpr auto OffDirName = "berry-off";
+constexpr auto GpuSetting = "gpu/high_performance";
+constexpr auto GpuBackup = "gpu/backup";
+#ifdef Q_OS_WIN
+constexpr auto GpuRegistry = L"Software\\Microsoft\\DirectX\\UserGpuPreferences";
+constexpr auto GpuHigh = "GpuPreference=2;";
+#endif
 
 QString settingsPath()
 {
     return QDir(APPLICATION->dataRoot()).filePath(QStringLiteral("berry.ini"));
 }
+
+#ifdef Q_OS_WIN
+/// The registry keeps one string per executable path. QSettings treats a
+/// backslash as a group separator, so the Win32 calls are used here: the value
+/// name itself contains the whole path.
+bool registryRead(HKEY key, const QString& name, QString* value)
+{
+    DWORD type = 0;
+    DWORD bytes = 0;
+    const std::wstring wide = name.toStdWString();
+    if (RegQueryValueExW(key, wide.c_str(), nullptr, &type, nullptr, &bytes) != ERROR_SUCCESS)
+        return false;
+    if (type != REG_SZ || bytes < sizeof(wchar_t))
+        return false;
+    std::wstring buffer(bytes / sizeof(wchar_t), L'\0');
+    if (RegQueryValueExW(key, wide.c_str(), nullptr, &type, reinterpret_cast<LPBYTE>(buffer.data()), &bytes) !=
+        ERROR_SUCCESS)
+        return false;
+    while (!buffer.empty() && buffer.back() == L'\0')
+        buffer.pop_back();
+    *value = QString::fromStdWString(buffer);
+    return true;
+}
+
+bool registryWrite(HKEY key, const QString& name, const QString& value)
+{
+    const std::wstring wideName = name.toStdWString();
+    const std::wstring wideValue = value.toStdWString();
+    return RegSetValueExW(key, wideName.c_str(), 0, REG_SZ, reinterpret_cast<const BYTE*>(wideValue.c_str()),
+                          static_cast<DWORD>((wideValue.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+}
+
+QJsonObject gpuBackup()
+{
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    const QJsonDocument document =
+        QJsonDocument::fromJson(settings.value(QString::fromLatin1(GpuBackup)).toString().toUtf8());
+    return document.isObject() ? document.object() : QJsonObject{};
+}
+
+void saveGpuBackup(const QJsonObject& backup)
+{
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    settings.setValue(QString::fromLatin1(GpuBackup),
+                      QString::fromUtf8(QJsonDocument(backup).toJson(QJsonDocument::Compact)));
+}
+#endif
 
 QString gameDir()
 {
@@ -426,13 +483,6 @@ QVector<Tweaks::Mod> builtinMods()
           {},
           QStringLiteral("42c3f6ccb2b29f32e6c11d148dc5c2dae1e88df5571968807d089187ba765eee01b20d201bb0771054a731011c680820b29865ad38a7a57c77c0a04fcc236935"),
           QStringLiteral("DistantHorizons-3.4.1-1.21.1-fabric-neoforge.jar"), 30175105, {} },
-        { QStringLiteral("dhturbo"), QStringLiteral("Turbo for Distant Horizons"),
-          QStringLiteral("ускоряет генерацию LOD и чинит обмен LOD в мультиплеере; включается вместе с Distant Horizons"), false,
-          { QStringLiteral("dhturbo") },
-          QStringLiteral("https://cdn.modrinth.com/data/hPK04GEA/versions/ohAZYQFQ/dhturbo-neoforge-1.21.1-1.6.5.jar"),
-          {},
-          QStringLiteral("2a23aeb1bf5c672c93fef1e2d7e4cbbec41c0296d64a47e17086e4a8b6ee4a03297a095fc4b93778888cf56109275d2427039cf030beb49d896206444c94c5b9"),
-          QStringLiteral("dhturbo-neoforge-1.21.1-1.6.5.jar"), 511781, QStringLiteral("distanthorizons") },
     };
 }
 
@@ -536,6 +586,98 @@ bool Tweaks::shadersEnabled()
 {
     QSettings settings(settingsPath(), QSettings::IniFormat);
     return settings.value(QStringLiteral("tweaks/shaders"), clientsDefault(QStringLiteral("shaders"), false)).toBool();
+}
+
+bool Tweaks::gpuPreferenceEnabled()
+{
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    return settings.value(QString::fromLatin1(GpuSetting), true).toBool();
+}
+
+void Tweaks::setGpuPreferenceEnabled(bool enabled)
+{
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    settings.setValue(QString::fromLatin1(GpuSetting), enabled);
+#ifdef Q_OS_WIN
+    if (enabled)
+        return;
+    // Put back exactly what was there before the first write. A value that did
+    // not exist is deleted, so a player's own choice returns untouched.
+    const QJsonObject backup = gpuBackup();
+    if (backup.isEmpty())
+        return;
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, GpuRegistry, 0, KEY_SET_VALUE, &key) != ERROR_SUCCESS)
+        return;
+    for (auto it = backup.begin(); it != backup.end(); ++it) {
+        const QString previous = it.value().toString();
+        if (previous.isEmpty()) {
+            const std::wstring wide = it.key().toStdWString();
+            RegDeleteValueW(key, wide.c_str());
+        } else {
+            registryWrite(key, it.key(), previous);
+        }
+    }
+    RegCloseKey(key);
+    saveGpuBackup(QJsonObject{});
+#endif
+}
+
+bool Tweaks::applyGpuPreference(const QString& javaPath)
+{
+#ifndef Q_OS_WIN
+    Q_UNUSED(javaPath);
+    return false;
+#else
+    if (!gpuPreferenceEnabled() || javaPath.isEmpty())
+        return false;
+
+    const QFileInfo java(javaPath);
+    if (!java.exists())
+        return false;
+    const QDir bin = java.absoluteDir();
+    QStringList targets;
+    for (const QString& name : { java.fileName(), QStringLiteral("javaw.exe"), QStringLiteral("java.exe") }) {
+        const QString path = QDir::toNativeSeparators(bin.absoluteFilePath(name));
+        if (QFileInfo::exists(path) && !targets.contains(path, Qt::CaseInsensitive))
+            targets.append(path);
+    }
+    if (targets.isEmpty())
+        return false;
+
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, GpuRegistry, 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &key, nullptr) !=
+        ERROR_SUCCESS)
+        return false;
+
+    QJsonObject backup = gpuBackup();
+    bool ok = true;
+    for (const QString& target : targets) {
+        if (!backup.contains(target)) {
+            QString previous;
+            const bool had = registryRead(key, target, &previous);
+            backup.insert(target, had ? previous : QString());
+        }
+        if (!registryWrite(key, target, QString::fromLatin1(GpuHigh)))
+            ok = false;
+    }
+    RegCloseKey(key);
+    if (ok)
+        saveGpuBackup(backup);
+    return ok;
+#endif
+}
+
+QString Tweaks::gpuPreferenceSummary()
+{
+    if (!gpuPreferenceEnabled())
+        return QStringLiteral("выбор Windows");
+#ifdef Q_OS_WIN
+    return gpuBackup().isEmpty() ? QStringLiteral("включится при запуске")
+                                 : QStringLiteral("высокая производительность");
+#else
+    return QStringLiteral("только Windows");
+#endif
 }
 
 void Tweaks::applyManagedOptions()

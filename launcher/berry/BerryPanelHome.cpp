@@ -69,6 +69,7 @@
 #include "berry/BerrySkin3D.h"
 #include "berry/BerryTweaks.h"
 #include "berry/BerryUpdater.h"
+#include "berry/BerryWorn.h"
 #include "minecraft/MinecraftInstance.h"
 #include "minecraft/launch/MinecraftTarget.h"
 
@@ -240,6 +241,23 @@ QWidget* Panel::buildHome()
     m_skinPreview->setMinimumHeight(360);
     m_skinPreview->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     skinLayout->addWidget(m_skinPreview, 1);
+
+    // Что надето на персонаже на сервере: броня (с учётом Cosmetic Armor)
+    // и curios. Скрытое косметикой сюда не попадает — сервер отдаёт только
+    // те вещи, которые видят другие игроки.
+    m_wornBox = plain(new QWidget(skinCard));
+    auto* wornLayout = new QVBoxLayout(m_wornBox);
+    wornLayout->setContentsMargins(0, 0, 0, 0);
+    wornLayout->setSpacing(6);
+    m_wornCaption = textLabel(tr("Надето на сервере"), 11, QFont::Medium, theme::Muted, m_wornBox);
+    wornLayout->addWidget(m_wornCaption);
+    m_wornArmorRow = new QHBoxLayout;
+    m_wornArmorRow->setSpacing(6);
+    wornLayout->addLayout(m_wornArmorRow);
+    m_wornCurioRow = new QHBoxLayout;
+    m_wornCurioRow->setSpacing(6);
+    wornLayout->addLayout(m_wornCurioRow);
+    skinLayout->addWidget(m_wornBox);
 
     auto* openSkins = button(tr("Скины"), skinCard, Button::Secondary, theme::Icon::Shirt, true);
     openSkins->setToolTip(tr("Открыть панель скинов"));

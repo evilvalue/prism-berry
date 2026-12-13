@@ -143,6 +143,15 @@ void Skin3D::setSkin(const QImage& skin)
     update();
 }
 
+void Skin3D::setArmor(const QImage& head, const QImage& chest, const QImage& legs, const QImage& feet)
+{
+    const QImage pieces[4]{ head, chest, legs, feet };
+    for (int i = 0; i < 4; ++i)
+        m_armor[i] = pieces[i].isNull() ? QImage() : pieces[i].convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    rebuildShades();
+    update();
+}
+
 void Skin3D::setCape(const QImage& cape)
 {
     m_cape = cape.isNull() ? QImage() : cape.convertToFormat(QImage::Format_ARGB32_Premultiplied);
@@ -175,14 +184,19 @@ void Skin3D::rebuildShades()
 {
     m_skinShades.clear();
     m_capeShades.clear();
-    if (m_skin.isNull())
-        return;
+    for (auto& shades : m_armorShades)
+        shades.clear();
 
     for (int i = 0; i < ShadeSteps; ++i) {
         const qreal factor = ShadeMin + (ShadeMax - ShadeMin) * i / (ShadeSteps - 1);
-        m_skinShades.append(tinted(m_skin, factor));
+        if (!m_skin.isNull())
+            m_skinShades.append(tinted(m_skin, factor));
         if (!m_cape.isNull())
             m_capeShades.append(tinted(m_cape, factor));
+        for (int part = 0; part < 4; ++part) {
+            if (!m_armor[part].isNull())
+                m_armorShades[part].append(tinted(m_armor[part], factor));
+        }
     }
 }
 
@@ -302,6 +316,29 @@ void Skin3D::collectModel(QVector<Face>& faces) const
     collectPart(faces, skin, 4, 12, 4, -1.9, 6, 0, -1.9, 12, 0, 0, 0, -0.07, { 0, 32 }, 0.25);
     collectPart(faces, skin, 4, 12, 4, 1.9, 6, 0, 1.9, 12, 0, 0, 0, 0.07, { 16, 48 }, 0);
     collectPart(faces, skin, 4, 12, 4, 1.9, 6, 0, 1.9, 12, 0, 0, 0, 0.07, { 0, 48 }, 0.25);
+
+    // Броня: те же детали модели, но по текстуре своей вещи и с утолщением
+    // как в игре. Рисуем только те части, что надеты.
+    if (!m_armorShades[0].isEmpty())
+        collectPart(faces, m_armorShades[0], 8, 8, 8, 0, 28, 0, 0, 24, 0, headX, headY, headZ, { 0, 0 }, 1.0);
+    if (!m_armorShades[1].isEmpty()) {
+        collectPart(faces, m_armorShades[1], 8, 12, 4, 0, 18, 0, 0, 24, 0, bodyX, 0, 0, { 16, 16 }, 1.0);
+        collectPart(faces, m_armorShades[1], armWidth, 12, 4, -armCenter, 18, 0, -5, 22, 0, armSwing, 0, -armOut,
+                    rightArm, 1.0);
+        // В текстуре брони 64x32 нет отдельной левой руки: как и в игре,
+        // левая деталь зеркалит правую и берёт её же кусок атласа.
+        collectPart(faces, m_armorShades[1], armWidth, 12, 4, armCenter, 18, 0, 5, 22, 0, -armSwing, 0, armOut,
+                    rightArm, 1.0);
+    }
+    if (!m_armorShades[2].isEmpty()) {
+        collectPart(faces, m_armorShades[2], 8, 12, 4, 0, 18, 0, 0, 24, 0, bodyX, 0, 0, { 16, 16 }, 0.5);
+        collectPart(faces, m_armorShades[2], 4, 12, 4, -1.9, 6, 0, -1.9, 12, 0, 0, 0, -0.07, { 0, 16 }, 0.5);
+        collectPart(faces, m_armorShades[2], 4, 12, 4, 1.9, 6, 0, 1.9, 12, 0, 0, 0, 0.07, { 0, 16 }, 0.5);
+    }
+    if (!m_armorShades[3].isEmpty()) {
+        collectPart(faces, m_armorShades[3], 4, 12, 4, -1.9, 6, 0, -1.9, 12, 0, 0, 0, -0.07, { 0, 16 }, 1.0);
+        collectPart(faces, m_armorShades[3], 4, 12, 4, 1.9, 6, 0, 1.9, 12, 0, 0, 0, 0.07, { 0, 16 }, 1.0);
+    }
 
     if (!m_capeShades.isEmpty())
         collectPart(faces, m_capeShades, 10, 16, 1, 0, 16, -2.6, 0, 24, -2.6, 0, 0, 0, { 0, 0 }, 0);

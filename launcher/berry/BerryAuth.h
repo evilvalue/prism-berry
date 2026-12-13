@@ -46,6 +46,10 @@ class TelegramAuth : public QObject {
 
     /// Validates the nick, asks the server for a link and opens Telegram.
     void start(const QString& nick);
+
+    /// Надетые вещи игрока с сервера: `{"ok":true,"armor":[...],"curios":[...]}`.
+    /// Ходит тем же пиннингованным HTTPS, что и вход; ошибки отдаются в `done`.
+    void fetchProfile(const QString& nick, const std::function<void(int, const QByteArray&, const QString&)>& done);
     /// One status check; safe to call from a timer while pending().
     void poll();
     /// Re-opens an already issued link instead of creating a new one.

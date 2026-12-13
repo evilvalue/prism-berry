@@ -33,6 +33,10 @@ class Skin3D : public QWidget {
    public:
     explicit Skin3D(QWidget* parent = nullptr);
 
+    /// Броня, которая видна на сервере: по текстуре на каждую часть. Пустая
+    /// картинка означает «этой части нет».
+    void setArmor(const QImage& head, const QImage& chest, const QImage& legs, const QImage& feet);
+
     void setSkin(const QImage& skin);
     void setCape(const QImage& cape);
     void setSlim(bool slim);
@@ -70,6 +74,8 @@ class Skin3D : public QWidget {
     QImage m_cape;
     QVector<QImage> m_skinShades;
     QVector<QImage> m_capeShades;
+    QImage m_armor[4];
+    QVector<QImage> m_armorShades[4];
     bool m_slim = false;
     qreal m_yaw = 20.0;
     qreal m_targetYaw = 20.0;

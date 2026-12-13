@@ -55,6 +55,17 @@ class Tweaks {
     static bool shadersEnabled();
     static void setShadersEnabled(bool enabled);
 
+    /// Windows per-app GPU preference for the Java binary. On, the game runs
+    /// on the high-performance card even if the laptop would pick the built-in
+    /// one. The previous registry value is kept and put back when switched off.
+    static bool gpuPreferenceEnabled();
+    static void setGpuPreferenceEnabled(bool enabled);
+    /// Applies the preference to java.exe and javaw.exe next to `javaPath`.
+    /// Returns false when the file is missing or the registry write failed.
+    static bool applyGpuPreference(const QString& javaPath);
+    /// Short state for the diagnostics page.
+    static QString gpuPreferenceSummary();
+
     /// The low-end graphics preset. It is applied only when the player asks
     /// for it: the current options.txt, sodium-options.json and
     /// iris.properties are copied to berry-config-backup first, and turning

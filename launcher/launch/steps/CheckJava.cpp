@@ -40,6 +40,7 @@
 #include <QFileInfo>
 #include <QStandardPaths>
 #include "java/JavaUtils.h"
+#include "berry/BerryTweaks.h"
 
 void CheckJava::executeTask()
 {
@@ -69,6 +70,13 @@ void CheckJava::executeTask()
     } else {
         emit logLine("Java path is:\n  " + m_javaPath, MessageLevel::Launcher);
     }
+
+    // Windows picks the built-in video card for Java on many laptops. The
+    // per-app high-performance preference is applied here, after the real path
+    // is known and before the game starts, so the player does not have to find
+    // it in the Windows settings.
+    if (berry::Tweaks::applyGpuPreference(realJavaPath))
+        emit logLine("GPU preference: high performance", MessageLevel::Launcher);
 
     if (JavaUtils::getJavaCheckPath().isEmpty()) {
         const char* reason = QT_TR_NOOP("Java checker library could not be found. Please check your installation.");

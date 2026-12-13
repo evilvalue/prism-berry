@@ -750,6 +750,11 @@ Panel::Panel(QWidget* parent) : QWidget(parent)
             installUpdate();
             return;
         }
+        // В игре могли сменить броню: после выхода снимок с сервера нужен заново.
+        m_wornLoaded = false;
+        m_wornError.clear();
+        refreshWorn();
+
         // Coming back from a session is the natural moment to look for a new
         // build, but not on every quick restart: keep it to one check a minute.
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -1129,7 +1134,161 @@ void Panel::refreshAuth()
         setStatusLabel(m_authStatus, text, tone);
     }
 
+    refreshWorn();
     refreshLaunch();
+}
+
+QString Panel::currentNick() const
+{
+    if (!m_auth || m_auth->tokenState() != TelegramAuth::TokenState::Ok)
+        return {};
+    return m_auth->tokenNick().isEmpty() ? m_auth->nick() : m_auth->tokenNick();
+}
+
+void Panel::refreshWorn()
+{
+    const QString nick = currentNick();
+    if (nick.isEmpty()) {
+        m_worn.clear();
+        m_wornNick.clear();
+        m_wornError.clear();
+        m_wornBusy = false;
+        m_wornLoaded = false;
+        rebuildWorn();
+        return;
+    }
+
+    if (nick != m_wornNick) {
+        // Другой аккаунт: чужие вещи не показываем даже на миг.
+        m_worn.clear();
+        m_wornNick = nick;
+        m_wornError.clear();
+        m_wornLoaded = false;
+    }
+
+    if (!m_wornLoaded && !m_wornBusy) {
+        m_wornBusy = true;
+        m_auth->fetchProfile(nick, [this, nick](int code, const QByteArray& body, const QString& error) {
+            m_wornBusy = false;
+            if (currentNick() != nick)
+                return;
+            if (code == 200) {
+                const QJsonObject profile = QJsonDocument::fromJson(body).object();
+                if (profile.value(QStringLiteral("ok")).toBool()) {
+                    m_worn = parseWorn(profile);
+                    m_wornLoaded = true;
+                } else {
+                    m_wornError = profile.value(QStringLiteral("error")).toString();
+                }
+            } else {
+                m_wornError = error.isEmpty() ? tr("Сервер не отдал вещи") : tr("Нет связи с сервером");
+            }
+            rebuildWorn();
+        });
+    }
+    rebuildWorn();
+}
+
+void Panel::applyWornArmor()
+{
+    if (!m_skinPreview)
+        return;
+    QImage pieces[4];
+    for (const WornPiece& piece : m_worn) {
+        if (!piece.armor)
+            continue;
+        const int slot = wornArmorSlot(piece.id);
+        if (slot < 0 || !pieces[slot].isNull())
+            continue;
+        pieces[slot] = wornArmorTexture(piece.id, slot == 2 ? 2 : 1);
+    }
+    m_skinPreview->setArmor(pieces[0], pieces[1], pieces[2], pieces[3]);
+}
+
+void Panel::rebuildWorn()
+{
+    if (!m_wornArmorRow || !m_wornCurioRow || !m_wornCaption)
+        return;
+
+    const auto clearRow = [](QHBoxLayout* row) {
+        while (QLayoutItem* item = row->takeAt(0)) {
+            if (QWidget* widget = item->widget())
+                widget->deleteLater();
+            delete item;
+        }
+    };
+    clearRow(m_wornArmorRow);
+    clearRow(m_wornCurioRow);
+
+    const QStringList armorSlots{ QStringLiteral("head"), QStringLiteral("chest"), QStringLiteral("legs"),
+                                  QStringLiteral("feet") };
+    QHash<QString, WornPiece> armor;
+    QVector<WornPiece> curios;
+    for (const WornPiece& piece : m_worn) {
+        if (piece.armor && armorSlots.contains(piece.slot))
+            armor.insert(piece.slot, piece);
+        else
+            curios.append(piece);
+    }
+
+    const auto makeTile = [this](const WornPiece* piece, const QString& slot, bool isArmor) {
+        auto* tile = new QLabel(m_wornBox);
+        tile->setFixedSize(40, 40);
+        tile->setAlignment(Qt::AlignCenter);
+        tile->setStyleSheet(QStringLiteral("background:%1; border:1px solid %2; border-radius:8px;")
+                                .arg(theme::Input.name(), theme::Line.name()));
+        if (piece) {
+            const QPixmap icon = wornItemIcon(piece->id, 32);
+            if (!icon.isNull())
+                tile->setPixmap(icon);
+            else
+                tile->setText(QStringLiteral("•"));
+            tile->setToolTip(QStringLiteral("%1: %2").arg(wornSlotName(slot, isArmor), wornItemName(piece->id)));
+        } else {
+            tile->setText(QStringLiteral("—"));
+            tile->setToolTip(wornSlotName(slot, isArmor) + QStringLiteral(": пусто"));
+            tile->setStyleSheet(QStringLiteral("background:%1; border:1px solid %2; border-radius:8px; color:%3;")
+                                    .arg(theme::Input.name(), theme::Line.name(), theme::Dim.name()));
+        }
+        return tile;
+    };
+
+    for (const QString& slot : armorSlots) {
+        const auto it = armor.constFind(slot);
+        m_wornArmorRow->addWidget(makeTile(it == armor.constEnd() ? nullptr : &it.value(), slot, true));
+    }
+    m_wornArmorRow->addStretch(1);
+
+    constexpr int MaxCurios = 6;
+    for (int i = 0; i < curios.size() && i < MaxCurios; ++i)
+        m_wornCurioRow->addWidget(makeTile(&curios.at(i), curios.at(i).slot, false));
+    if (curios.size() > MaxCurios) {
+        auto* more = new QLabel(m_wornBox);
+        more->setAlignment(Qt::AlignCenter);
+        more->setFixedSize(40, 40);
+        more->setText(QStringLiteral("+%1").arg(curios.size() - MaxCurios));
+        more->setStyleSheet(QStringLiteral("color:%1; background:%2; border:1px solid %3; border-radius:8px;")
+                                .arg(theme::Muted.name(), theme::Input.name(), theme::Line.name()));
+        more->setToolTip(tr("Ещё %1 curios").arg(curios.size() - MaxCurios));
+        m_wornCurioRow->addWidget(more);
+    }
+    m_wornCurioRow->addStretch(1);
+
+    QString caption = tr("Надето на сервере");
+    QColor tone = theme::Muted;
+    if (currentNick().isEmpty() && !m_wornLoaded) {
+        caption = tr("Войди, чтобы увидеть броню с сервера");
+    } else if (!m_wornError.isEmpty()) {
+        caption = m_wornError;
+        tone = theme::Warn;
+    } else if (!m_wornLoaded) {
+        caption = tr("Смотрю, что надето…");
+    } else if (m_worn.isEmpty()) {
+        caption = tr("Пока ничего не надето");
+    }
+    m_wornCaption->setText(caption);
+    m_wornCaption->setStyleSheet(QStringLiteral("color:%1;").arg(tone.name()));
+    applyWornArmor();
 }
 
 void Panel::onAuthClicked()
@@ -1791,7 +1950,8 @@ void Panel::refreshDiagnostics()
         QStringLiteral("BerryTrip %1 · Qt %2").arg(Config::version(), QLatin1String(qVersion())),
         m_instance ? QStringLiteral("%1 · модов: %2").arg(Config::instanceRoot(), QString::number(Tweaks::modCount()))
                    : tr("не создан"),
-        java.isEmpty() ? tr("автоматически") : QDir::toNativeSeparators(java),
+        (java.isEmpty() ? tr("автоматически") : QDir::toNativeSeparators(java)) +
+            QStringLiteral(" · ") + tr("видеокарта: %1").arg(Tweaks::gpuPreferenceSummary()),
         Tweaks::summary(),
         tr("%1 ГБ выделено · всего %2 ГБ").arg(memory).arg(totalRamGb()),
         tr("%1 ГБ свободно · %2").arg(humanGb(storage.bytesAvailable()), QDir::toNativeSeparators(root)),

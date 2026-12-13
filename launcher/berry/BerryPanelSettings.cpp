@@ -112,6 +112,32 @@ QWidget* Panel::buildSettings()
     graphicsLayout->addWidget(m_packs);
     graphicsLayout->addWidget(m_shaders);
 
+    // Windows chooses the built-in card for Java on hybrid laptops unless the
+    // app is marked high-performance. The switch is on by default and the
+    // preference is set in the background before every launch.
+#ifdef Q_OS_WIN
+    auto* gpu = new Switch(tr("Дискретная видеокарта"), graphics);
+    gpu->setToolTip(tr("Windows запустит Java на быстрой видеокарте; если дискретной нет — на встроенной."));
+    gpu->setChecked(Tweaks::gpuPreferenceEnabled());
+    connect(gpu, &QCheckBox::toggled, this, [this](bool on) {
+        if (m_loading)
+            return;
+        Tweaks::setGpuPreferenceEnabled(on);
+        if (on && m_instance) {
+            const QString java = m_instance->settings()->get(QStringLiteral("JavaPath")).toString();
+            if (!java.isEmpty())
+                Tweaks::applyGpuPreference(java);
+        }
+        applyTweaks(on ? tr("Видеокарта: высокая производительность") : tr("Видеокарта: выбор Windows"));
+    });
+    graphicsLayout->addWidget(gpu);
+    auto* gpuHint = textLabel(tr("Windows сам выберет быструю видеокарту для Java. "
+                                  "Клавиши и настройки графики не меняются."),
+                              12, QFont::Normal, theme::Dim, graphics);
+    gpuHint->setWordWrap(true);
+    graphicsLayout->addWidget(gpuHint);
+#endif
+
     // One switch for a weak PC: the launcher keeps a copy of the player's own
     // files and writes the preset only on request, so nothing changes by
     // itself and the switch back restores exactly what was there before.

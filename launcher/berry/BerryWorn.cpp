@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: GPL-3.0-only
+/*
+ *  BerryTrip Launcher - single server build of Prism Launcher
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, version 3.
+ */
+
+#include "berry/BerryWorn.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+
+#include "Application.h"
+#include "FileSystem.h"
+#include "archive/ArchiveReader.h"
+#include "berry/BerryInstance.h"
+#include "minecraft/MinecraftInstance.h"
+
+namespace berry {
+
+namespace {
+
+/// Vanilla assets live in the client jar of the instance's libraries, mod
+/// assets in the pack's jars; both are already on disk after the first sync.
+QStringList assetJars()
+{
+    static QStringList cached;
+    if (!cached.isEmpty())
+        return cached;
+
+    auto* instance = InstanceSetup::find();
+    if (!instance)
+        return cached;
+
+    const QString jar = QStringLiteral("com/mojang/minecraft/1.21.1/minecraft-1.21.1-client.jar");
+    const QStringList libraries{ FS::PathCombine(instance->getLocalLibraryPath(), jar),
+                                 FS::PathCombine(APPLICATION->dataRoot(), QStringLiteral("libraries"), jar) };
+    for (const QString& path : libraries) {
+        if (QFileInfo::exists(path)) {
+            cached << path;
+            break;
+        }
+    }
+
+    const QDir mods(FS::PathCombine(instance->gameRoot(), QStringLiteral("mods")));
+    for (const QString& name : mods.entryList({ QStringLiteral("*.jar") }, QDir::Files)) {
+        cached << FS::PathCombine(mods.absolutePath(), name);
+    }
+    return cached;
+}
+
+QByteArray readAsset(const QString& jar, const QString& path)
+{
+    MMCZip::ArchiveReader reader(jar);
+    const auto result = reader.readFile(path);
+    return result ? *result : QByteArray();
+}
+
+/// Jars whose file name looks like the namespace go first, so a texture of a
+/// big pack is usually found on the first try.
+QStringList jarsFor(const QString& ns)
+{
+    QString compact = ns;
+    compact.remove('-').remove('_');
+    compact = compact.toLower();
+
+    QStringList preferred;
+    QStringList rest;
+    for (const QString& jar : assetJars()) {
+        QString name = QFileInfo(jar).completeBaseName().toLower();
+        name.remove('-').remove('_');
+        (compact.isEmpty() || !name.contains(compact) ? rest : preferred) << jar;
+    }
+    preferred << rest;
+    return preferred;
+}
+
+QByteArray readAssetByNamespace(const QString& ns, const QString& path)
+{
+    // Vanilla first for minecraft:, otherwise the mod that matches the id.
+    for (const QString& jar : jarsFor(ns)) {
+        const QByteArray data = readAsset(jar, path);
+        if (!data.isEmpty())
+            return data;
+    }
+    return {};
+}
+
+QString prettify(const QString& path)
+{
+    QString text = path;
+    text.replace('_', ' ');
+    const QStringList words = text.split(' ', Qt::SkipEmptyParts);
+    QStringList out;
+    for (const QString& word : words) {
+        if (out.isEmpty())
+            out << word.left(1).toUpper() + word.mid(1).toLower();
+        else if (word.size() > 2)
+            out << word.toLower();
+        else
+            out << word.toLower();
+    }
+    return out.join(' ');
+}
+
+QString translatedName(const QString& ns, const QString& path)
+{
+    static QHash<QString, QHash<QString, QString>> cache;
+    auto& lang = cache[ns];
+    if (lang.isEmpty()) {
+        const QByteArray data = readAssetByNamespace(ns, QStringLiteral("assets/%1/lang/ru_ru.json").arg(ns));
+        if (!data.isEmpty()) {
+            const QJsonObject object = QJsonDocument::fromJson(data).object();
+            for (auto it = object.begin(); it != object.end(); ++it) {
+                if (it.value().isString())
+                    lang.insert(it.key(), it.value().toString());
+            }
+        }
+        if (lang.isEmpty())
+            lang.insert(QStringLiteral("."), QString());  // «уже пробовали»
+    }
+    const QString itemKey = QStringLiteral("item.%1.%2").arg(ns, path);
+    if (lang.contains(itemKey))
+        return lang.value(itemKey);
+    const QString blockKey = QStringLiteral("block.%1.%2").arg(ns, path);
+    return lang.value(blockKey);
+}
+
+}  // namespace
+
+QVector<WornPiece> parseWorn(const QJsonObject& profile)
+{
+    QVector<WornPiece> result;
+    if (!profile.value(QStringLiteral("ok")).toBool())
+        return result;
+
+    for (const QString& key : { QStringLiteral("armor"), QStringLiteral("curios") }) {
+        const bool armor = key == QLatin1String("armor");
+        const QJsonArray list = profile.value(key).toArray();
+        for (const QJsonValue& value : list) {
+            const QJsonObject item = value.toObject();
+            const QString id = item.value(QStringLiteral("id")).toString();
+            if (id.isEmpty())
+                continue;
+            result.append({ item.value(QStringLiteral("slot")).toString(), id, armor });
+        }
+    }
+    return result;
+}
+
+QString wornSlotName(const QString& slot, bool armor)
+{
+    if (!armor) {
+        if (slot == QLatin1String("head"))
+            return QStringLiteral("Голова");
+        if (slot == QLatin1String("feet"))
+            return QStringLiteral("Ноги");
+    }
+    static const QHash<QString, QString> names{
+        { QStringLiteral("head"), QStringLiteral("Шлем") },
+        { QStringLiteral("chest"), QStringLiteral("Нагрудник") },
+        { QStringLiteral("legs"), QStringLiteral("Штаны") },
+        { QStringLiteral("feet"), QStringLiteral("Ботинки") },
+        { QStringLiteral("necklace"), QStringLiteral("Шея") },
+        { QStringLiteral("ring"), QStringLiteral("Кольцо") },
+        { QStringLiteral("belt"), QStringLiteral("Пояс") },
+        { QStringLiteral("hands"), QStringLiteral("Руки") },
+        { QStringLiteral("bracelet"), QStringLiteral("Браслет") },
+        { QStringLiteral("charm"), QStringLiteral("Оберег") },
+        { QStringLiteral("back"), QStringLiteral("Спина") },
+        { QStringLiteral("body"), QStringLiteral("Тело") },
+        { QStringLiteral("mask"), QStringLiteral("Маска") },
+        { QStringLiteral("curio"), QStringLiteral("Курио") },
+    };
+    return names.value(slot, slot);
+}
+
+QString wornItemName(const QString& id)
+{
+    static QHash<QString, QString> cache;
+    if (cache.contains(id))
+        return cache.value(id);
+
+    const int colon = id.indexOf(':');
+    const QString ns = colon > 0 ? id.left(colon) : QStringLiteral("minecraft");
+    const QString path = colon > 0 ? id.mid(colon + 1) : id;
+    QString name = translatedName(ns, path);
+    if (name.isEmpty())
+        name = prettify(path);
+    cache.insert(id, name);
+    return name;
+}
+
+int wornArmorSlot(const QString& id)
+{
+    if (id.isEmpty())
+        return -1;
+    const QString path = id.mid(id.indexOf(':') + 1);
+    // Порядок важен: "leggings" не должно ловиться как "legs" и наоборот.
+    if (path.contains(QStringLiteral("helmet")) || path.contains(QStringLiteral("_head")))
+        return 0;
+    if (path.contains(QStringLiteral("chestplate")) || path.contains(QStringLiteral("elytra")) ||
+        path.endsWith(QStringLiteral("_chest")))
+        return path.contains(QStringLiteral("elytra")) ? -1 : 1;
+    if (path.contains(QStringLiteral("leggings")) || path.contains(QStringLiteral("_legs")) ||
+        path.contains(QStringLiteral("_pants")))
+        return 2;
+    if (path.contains(QStringLiteral("boots")) || path.contains(QStringLiteral("_feet")) ||
+        path.contains(QStringLiteral("_shoes")))
+        return 3;
+    return -1;
+}
+
+QImage wornArmorTexture(const QString& id, int layer)
+{
+    if (layer != 1 && layer != 2)
+        return {};
+    const int colon = id.indexOf(':');
+    const QString ns = colon > 0 ? id.left(colon) : QStringLiteral("minecraft");
+    QString path = colon > 0 ? id.mid(colon + 1) : id;
+
+    QStringList bases{ path };
+    static const QStringList suffixes{ QStringLiteral("_helmet"), QStringLiteral("_head"),
+                                       QStringLiteral("_chestplate"), QStringLiteral("_chest"),
+                                       QStringLiteral("_leggings"), QStringLiteral("_legs"),
+                                       QStringLiteral("_pants"), QStringLiteral("_boots"),
+                                       QStringLiteral("_feet"), QStringLiteral("_shoes") };
+    for (const QString& suffix : suffixes) {
+        if (path.endsWith(suffix)) {
+            bases << path.left(path.size() - suffix.size());
+            break;
+        }
+    }
+
+    for (const QString& base : bases) {
+        for (const QString& name : { QStringLiteral("%1_layer_%2").arg(base).arg(layer),
+                                     QStringLiteral("%1_armor_layer_%2").arg(base).arg(layer) }) {
+            for (const QString& folder : { QStringLiteral("models/armor"), QStringLiteral("armor") }) {
+                const QByteArray data =
+                    readAssetByNamespace(ns, QStringLiteral("assets/%1/textures/%2/%3.png").arg(ns, folder, name));
+                if (data.isEmpty())
+                    continue;
+                const QImage image = QImage::fromData(data);
+                // 64x32 (или другое кратное) — обычная раскладка брони; широкие
+                // картинки вроде 64x64 — это уже своя модель мода.
+                if (!image.isNull() && image.width() == image.height() * 2)
+                    return image;
+            }
+        }
+    }
+    return {};
+}
+
+QPixmap wornItemIcon(const QString& id, int size)
+{
+    static QHash<QString, QPixmap> cache;
+    if (cache.contains(id))
+        return cache.value(id).scaled(size, size, Qt::KeepAspectRatio, Qt::FastTransformation);
+
+    const int colon = id.indexOf(':');
+    const QString ns = colon > 0 ? id.left(colon) : QStringLiteral("minecraft");
+    const QString path = colon > 0 ? id.mid(colon + 1) : id;
+    QImage image;
+
+    for (const QString& folder : { QStringLiteral("item"), QStringLiteral("block") }) {
+        const QByteArray data = readAssetByNamespace(
+            ns, QStringLiteral("assets/%1/textures/%2/%3.png").arg(ns, folder, path));
+        if (!data.isEmpty()) {
+            image = QImage::fromData(data);
+            if (!image.isNull())
+                break;
+        }
+    }
+
+    const QPixmap pixmap = image.isNull() ? QPixmap() : QPixmap::fromImage(image);
+    cache.insert(id, pixmap);
+    if (pixmap.isNull())
+        return {};
+    return pixmap.scaled(size, size, Qt::KeepAspectRatio, Qt::FastTransformation);
+}
+
+}  // namespace berry

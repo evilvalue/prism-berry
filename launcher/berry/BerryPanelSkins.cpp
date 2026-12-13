@@ -356,6 +356,7 @@ void Panel::refreshSkinPreview(const QString& path)
                       (modelValue() == QLatin1String("auto") && Skins::detectSlim(image));
     m_skinPreview->setSlim(slim);
     m_skinPreview->setSkin(image);
+    applyWornArmor();
 
     const QString capePath = Skins::currentCape();
     m_skinPreview->setCape(capePath.isEmpty() ? QImage() : QImage(capePath));
