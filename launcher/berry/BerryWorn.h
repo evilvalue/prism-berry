@@ -10,7 +10,6 @@
 #pragma once
 
 #include <QImage>
-#include <QPixmap>
 #include <QString>
 #include <QVector>
 
@@ -25,8 +24,29 @@ struct WornPiece {
     bool armor = false;
 };
 
+/// Готовая к показу вещь: имя и иконка уже вынуты из джарок сборки.
+struct WornPieceView {
+    QString slot;
+    QString id;
+    bool armor = false;
+    QString name;
+    /// 64x64 (или меньше) картинка вещи; пустая — текстуры в сборке нет.
+    QImage icon;
+};
+
+/// Всё, что нужно карточке и модели. Собирается в фоновом потоке.
+struct WornData {
+    QVector<WornPieceView> pieces;
+    /// Текстуры модели брони: шлем, нагрудник, штаны, ботинки.
+    QImage armor[4];
+};
+
 /// Разбор ответа /profile: броня уже с подменой Cosmetic Armor, curios — тоже.
 QVector<WornPiece> parseWorn(const QJsonObject& profile);
+
+/// Достаёт из джарок названия, иконки и текстуры брони. Читает файлы сборки
+/// и потому вызывается только в фоновом потоке (QPixmap там создавать нельзя).
+WornData buildWorn(const QJsonObject& profile);
 
 /// Русское название слота для подписи в подсказке.
 QString wornSlotName(const QString& slot, bool armor = true);
@@ -34,8 +54,9 @@ QString wornSlotName(const QString& slot, bool armor = true);
 /// Название вещи: ru_ru из мода в сборке, иначе аккуратный id.
 QString wornItemName(const QString& id);
 
-/// Иконка вещи из текстур мода (или клиента), пустая — если не нашлась.
-QPixmap wornItemIcon(const QString& id, int size);
+/// Картинка вещи из текстур мода (или клиента): её можно готовить в фоновом
+/// потоке, в отличие от QPixmap.
+QImage wornItemImage(const QString& id);
 
 /// 0 — шлем, 1 — нагрудник, 2 — штаны, 3 — ботинки; -1 — не броня
 /// (например, элитры или кольцо).

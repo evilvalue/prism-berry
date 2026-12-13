@@ -15,6 +15,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMutex>
+#include <QMutexLocker>
 
 #include "Application.h"
 #include "FileSystem.h"
@@ -111,7 +113,10 @@ QString prettify(const QString& path)
 
 QString translatedName(const QString& ns, const QString& path)
 {
+    // Кэш общий для всех потоков: имена готовятся и в фоне, и в UI.
+    static QMutex mutex;
     static QHash<QString, QHash<QString, QString>> cache;
+    QMutexLocker locker(&mutex);
     auto& lang = cache[ns];
     if (lang.isEmpty()) {
         const QByteArray data = readAssetByNamespace(ns, QStringLiteral("assets/%1/lang/ru_ru.json").arg(ns));
@@ -183,7 +188,9 @@ QString wornSlotName(const QString& slot, bool armor)
 
 QString wornItemName(const QString& id)
 {
+    static QMutex mutex;
     static QHash<QString, QString> cache;
+    QMutexLocker locker(&mutex);
     if (cache.contains(id))
         return cache.value(id);
 
@@ -257,11 +264,15 @@ QImage wornArmorTexture(const QString& id, int layer)
     return {};
 }
 
-QPixmap wornItemIcon(const QString& id, int size)
+QImage wornItemImage(const QString& id)
 {
-    static QHash<QString, QPixmap> cache;
-    if (cache.contains(id))
-        return cache.value(id).scaled(size, size, Qt::KeepAspectRatio, Qt::FastTransformation);
+    static QMutex mutex;
+    static QHash<QString, QImage> cache;
+    {
+        QMutexLocker locker(&mutex);
+        if (cache.contains(id))
+            return cache.value(id);
+    }
 
     const int colon = id.indexOf(':');
     const QString ns = colon > 0 ? id.left(colon) : QStringLiteral("minecraft");
@@ -278,11 +289,31 @@ QPixmap wornItemIcon(const QString& id, int size)
         }
     }
 
-    const QPixmap pixmap = image.isNull() ? QPixmap() : QPixmap::fromImage(image);
-    cache.insert(id, pixmap);
-    if (pixmap.isNull())
-        return {};
-    return pixmap.scaled(size, size, Qt::KeepAspectRatio, Qt::FastTransformation);
+    {
+        QMutexLocker locker(&mutex);
+        cache.insert(id, image);
+    }
+    return image;
+}
+
+WornData buildWorn(const QJsonObject& profile)
+{
+    WornData result;
+    for (const WornPiece& worn : parseWorn(profile)) {
+        WornPieceView piece;
+        piece.slot = worn.slot;
+        piece.id = worn.id;
+        piece.armor = worn.armor;
+        piece.name = wornItemName(worn.id);
+        piece.icon = wornItemImage(worn.id);
+        if (worn.armor) {
+            const int slot = wornArmorSlot(worn.id);
+            if (slot >= 0 && result.armor[slot].isNull())
+                result.armor[slot] = wornArmorTexture(worn.id, slot == 2 ? 2 : 1);
+        }
+        result.pieces.append(piece);
+    }
+    return result;
 }
 
 }  // namespace berry

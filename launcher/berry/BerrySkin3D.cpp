@@ -146,8 +146,16 @@ void Skin3D::setSkin(const QImage& skin)
 void Skin3D::setArmor(const QImage& head, const QImage& chest, const QImage& legs, const QImage& feet)
 {
     const QImage pieces[4]{ head, chest, legs, feet };
-    for (int i = 0; i < 4; ++i)
+    bool changed = false;
+    for (int i = 0; i < 4; ++i) {
+        // Те же картинки приходят на каждую смену скина: тени пересобирать не надо.
+        if (m_armorKeys[i] != pieces[i].cacheKey())
+            changed = true;
+        m_armorKeys[i] = pieces[i].cacheKey();
         m_armor[i] = pieces[i].isNull() ? QImage() : pieces[i].convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    }
+    if (!changed)
+        return;
     rebuildShades();
     update();
 }

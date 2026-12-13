@@ -75,6 +75,8 @@ class Skin3D : public QWidget {
     QVector<QImage> m_skinShades;
     QVector<QImage> m_capeShades;
     QImage m_armor[4];
+    /// Ключи исходных картинок: с ними повторная установка той же брони дешева.
+    qint64 m_armorKeys[4] = { 0, 0, 0, 0 };
     QVector<QImage> m_armorShades[4];
     bool m_slim = false;
     qreal m_yaw = 20.0;

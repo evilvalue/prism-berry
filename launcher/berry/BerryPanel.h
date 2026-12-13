@@ -209,8 +209,10 @@ class Panel : public QWidget {
     QLabel* m_wornCaption = nullptr;
     QHBoxLayout* m_wornArmorRow = nullptr;
     QHBoxLayout* m_wornCurioRow = nullptr;
-    QVector<WornPiece> m_worn;
+    WornData m_worn;
     QString m_wornNick;
+    /// Подпись уже показанных вещей: если она та же, виджеты не пересобираются.
+    QString m_wornSignature;
     QString m_wornError;
     bool m_wornBusy = false;
     bool m_wornLoaded = false;

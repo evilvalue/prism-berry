@@ -1149,7 +1149,7 @@ void Panel::refreshWorn()
 {
     const QString nick = currentNick();
     if (nick.isEmpty()) {
-        m_worn.clear();
+        m_worn = WornData();
         m_wornNick.clear();
         m_wornError.clear();
         m_wornBusy = false;
@@ -1160,7 +1160,7 @@ void Panel::refreshWorn()
 
     if (nick != m_wornNick) {
         // Другой аккаунт: чужие вещи не показываем даже на миг.
-        m_worn.clear();
+        m_worn = WornData();
         m_wornNick = nick;
         m_wornError.clear();
         m_wornLoaded = false;
@@ -1169,20 +1169,34 @@ void Panel::refreshWorn()
     if (!m_wornLoaded && !m_wornBusy) {
         m_wornBusy = true;
         m_auth->fetchProfile(nick, [this, nick](int code, const QByteArray& body, const QString& error) {
-            m_wornBusy = false;
-            if (currentNick() != nick)
+            if (currentNick() != nick) {
+                m_wornBusy = false;
                 return;
-            if (code == 200) {
-                const QJsonObject profile = QJsonDocument::fromJson(body).object();
-                if (profile.value(QStringLiteral("ok")).toBool()) {
-                    m_worn = parseWorn(profile);
-                    m_wornLoaded = true;
-                } else {
-                    m_wornError = profile.value(QStringLiteral("error")).toString();
-                }
-            } else {
-                m_wornError = error.isEmpty() ? tr("Сервер не отдал вещи") : tr("Нет связи с сервером");
             }
+
+            const QJsonObject profile = code == 200 ? QJsonDocument::fromJson(body).object() : QJsonObject();
+            if (profile.value(QStringLiteral("ok")).toBool()) {
+                // Названия, иконки и текстуры брони лежат в джарках сборки: их
+                // разбор идёт в фоне, чтобы окно не замирало.
+                auto* watcher = new QFutureWatcher<WornData>(this);
+                connect(watcher, &QFutureWatcher<WornData>::finished, this, [this, watcher, nick] {
+                    watcher->deleteLater();
+                    m_wornBusy = false;
+                    if (currentNick() != nick)
+                        return;
+                    m_worn = watcher->result();
+                    m_wornLoaded = true;
+                    rebuildWorn();
+                });
+                watcher->setFuture(QtConcurrent::run([profile] { return buildWorn(profile); }));
+                return;
+            }
+
+            m_wornBusy = false;
+            if (code == 200)
+                m_wornError = profile.value(QStringLiteral("error")).toString();
+            else
+                m_wornError = error.isEmpty() ? tr("Сервер не отдал вещи") : tr("Нет связи с сервером");
             rebuildWorn();
         });
     }
@@ -1191,24 +1205,26 @@ void Panel::refreshWorn()
 
 void Panel::applyWornArmor()
 {
-    if (!m_skinPreview)
-        return;
-    QImage pieces[4];
-    for (const WornPiece& piece : m_worn) {
-        if (!piece.armor)
-            continue;
-        const int slot = wornArmorSlot(piece.id);
-        if (slot < 0 || !pieces[slot].isNull())
-            continue;
-        pieces[slot] = wornArmorTexture(piece.id, slot == 2 ? 2 : 1);
-    }
-    m_skinPreview->setArmor(pieces[0], pieces[1], pieces[2], pieces[3]);
+    const QImage* pieces = m_worn.armor;
+    if (m_skinPreview)
+        m_skinPreview->setArmor(pieces[0], pieces[1], pieces[2], pieces[3]);
+    if (m_skinPagePreview)
+        m_skinPagePreview->setArmor(pieces[0], pieces[1], pieces[2], pieces[3]);
 }
 
 void Panel::rebuildWorn()
 {
     if (!m_wornArmorRow || !m_wornCurioRow || !m_wornCaption)
         return;
+
+    // Одинаковые данные не повод заново строить плитки: обновления входа и
+    // скина приходят часто, а пересборка виджетов даёт заметные рывки.
+    QString signature = QStringLiteral("%1|%2|%3").arg(currentNick(), m_wornError).arg(int(m_wornLoaded));
+    for (const WornPieceView& piece : m_worn.pieces)
+        signature += QStringLiteral("|%1:%2:%3:%4").arg(piece.armor ? 1 : 0).arg(piece.slot, piece.id, piece.name);
+    if (signature == m_wornSignature)
+        return;
+    m_wornSignature = signature;
 
     const auto clearRow = [](QHBoxLayout* row) {
         while (QLayoutItem* item = row->takeAt(0)) {
@@ -1222,28 +1238,31 @@ void Panel::rebuildWorn()
 
     const QStringList armorSlots{ QStringLiteral("head"), QStringLiteral("chest"), QStringLiteral("legs"),
                                   QStringLiteral("feet") };
-    QHash<QString, WornPiece> armor;
-    QVector<WornPiece> curios;
-    for (const WornPiece& piece : m_worn) {
+    QHash<QString, WornPieceView> armor;
+    QVector<WornPieceView> curios;
+    for (const WornPieceView& piece : m_worn.pieces) {
         if (piece.armor && armorSlots.contains(piece.slot))
             armor.insert(piece.slot, piece);
         else
             curios.append(piece);
     }
 
-    const auto makeTile = [this](const WornPiece* piece, const QString& slot, bool isArmor) {
+    const auto makeTile = [this](const WornPieceView* piece, const QString& slot, bool isArmor) {
         auto* tile = new QLabel(m_wornBox);
         tile->setFixedSize(40, 40);
         tile->setAlignment(Qt::AlignCenter);
         tile->setStyleSheet(QStringLiteral("background:%1; border:1px solid %2; border-radius:8px;")
                                 .arg(theme::Input.name(), theme::Line.name()));
         if (piece) {
-            const QPixmap icon = wornItemIcon(piece->id, 32);
+            const QPixmap icon =
+                piece->icon.isNull() ? QPixmap()
+                                     : QPixmap::fromImage(piece->icon).scaled(32, 32, Qt::KeepAspectRatio,
+                                                                              Qt::FastTransformation);
             if (!icon.isNull())
                 tile->setPixmap(icon);
             else
                 tile->setText(QStringLiteral("•"));
-            tile->setToolTip(QStringLiteral("%1: %2").arg(wornSlotName(slot, isArmor), wornItemName(piece->id)));
+            tile->setToolTip(QStringLiteral("%1: %2").arg(wornSlotName(slot, isArmor), piece->name));
         } else {
             tile->setText(QStringLiteral("—"));
             tile->setToolTip(wornSlotName(slot, isArmor) + QStringLiteral(": пусто"));
@@ -1283,7 +1302,7 @@ void Panel::rebuildWorn()
         tone = theme::Warn;
     } else if (!m_wornLoaded) {
         caption = tr("Смотрю, что надето…");
-    } else if (m_worn.isEmpty()) {
+    } else if (m_worn.pieces.isEmpty()) {
         caption = tr("Пока ничего не надето");
     }
     m_wornCaption->setText(caption);
