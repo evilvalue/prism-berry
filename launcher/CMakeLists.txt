@@ -1232,6 +1232,8 @@ if(BERRY_SOLO)
         berry/BerryTweaks.cpp
         berry/BerryWorn.h
         berry/BerryWorn.cpp
+        berry/BerryArmorModel.h
+        berry/BerryArmorModel.cpp
 
         # The launcher knows about the developer module only by its folder and
         # its program: this seam lets the module's editor add its publishing

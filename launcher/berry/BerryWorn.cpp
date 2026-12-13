@@ -9,7 +9,9 @@
 
 #include "berry/BerryWorn.h"
 
+#include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QHash>
 #include <QJsonArray>
@@ -17,6 +19,7 @@
 #include <QJsonObject>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QPainter>
 
 #include "Application.h"
 #include "FileSystem.h"
@@ -143,6 +146,68 @@ QImage stackedLayer(const QImage& image, int layer)
     if (image.isNull() || image.width() != 64 || image.height() < 64)
         return {};
     return image.copy(0, layer == 2 ? 32 : 0, 64, 32);
+}
+
+/// Выгрузка игры: вещь -> её модель и текстуры. Файл перечитывается только
+/// когда игра его перепишет.
+QHash<QString, QJsonObject> armorModelItems()
+{
+    static QMutex mutex;
+    static qint64 stamp = -2;
+    static QHash<QString, QJsonObject> items;
+    QMutexLocker locker(&mutex);
+
+    auto* instance = InstanceSetup::find();
+    const QString path = instance ? FS::PathCombine(instance->gameRoot(), QStringLiteral("config/berry-armor-models.json"))
+                                  : QString();
+    const QFileInfo info(path);
+    const qint64 next = path.isEmpty() || !info.exists() ? -1 : info.lastModified().toMSecsSinceEpoch() + info.size();
+    if (next == stamp)
+        return items;
+
+    stamp = next;
+    items.clear();
+    QFile file(path);
+    if (file.open(QIODevice::ReadOnly)) {
+        const QJsonArray list = QJsonDocument::fromJson(file.readAll()).object().value(QStringLiteral("items")).toArray();
+        for (const QJsonValue& value : list) {
+            const QJsonObject item = value.toObject();
+            const QString id = item.value(QStringLiteral("id")).toString();
+            if (!id.isEmpty())
+                items.insert(id, item);
+        }
+    }
+    return items;
+}
+
+/// Текстуры модели по паспортам из выгрузки: слои кладём друг на друга, как
+/// делает игра (у крашеной кожи их два).
+QImage armorModelTexture(const QJsonObject& item)
+{
+    QImage result;
+    for (const QJsonValue& value : item.value(QStringLiteral("textures")).toArray()) {
+        const QString ref = value.toString();
+        const int colon = ref.indexOf(':');
+        if (colon <= 0)
+            continue;
+        const QString ns = ref.left(colon);
+        const QString path = ref.mid(colon + 1);
+        const QByteArray data = readAssetByNamespace(ns, QStringLiteral("assets/%1/%2").arg(ns, path));
+        if (data.isEmpty())
+            continue;
+        const QImage image = QImage::fromData(data);
+        if (image.isNull())
+            continue;
+        if (result.isNull()) {
+            result = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            continue;
+        }
+        if (result.size() != image.size())
+            continue;
+        QPainter painter(&result);
+        painter.drawImage(0, 0, image);
+    }
+    return result;
 }
 
 QString translatedName(const QString& ns, const QString& path)
@@ -360,6 +425,40 @@ QImage wornItemImage(const QString& id)
     return image;
 }
 
+ArmorModel wornArmorModel(const QString& id)
+{
+    const QJsonObject item = armorModelItems().value(id);
+    if (item.isEmpty())
+        return {};
+    return parseArmorModel(item, armorModelTexture(item));
+}
+
+/// Слои модов (рога шлема, очки, рюкзак) снимаются игрой для одного надетого
+/// набора. Берём их, только если набор на сервере всё ещё тот же.
+ArmorExtras wornExtras(const QJsonObject& profile)
+{
+    auto* instance = InstanceSetup::find();
+    if (!instance)
+        return {};
+    const QString path = FS::PathCombine(instance->gameRoot(), QStringLiteral("config/berry-armor-extras.json"));
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+
+    const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+    QHash<QString, QString> worn;
+    for (const WornPiece& piece : parseWorn(profile)) {
+        if (piece.armor && !worn.contains(piece.slot))
+            worn.insert(piece.slot, piece.id);
+    }
+    const QHash<QString, QString> captured = armorExtrasWorn(root);
+    for (auto it = captured.begin(); it != captured.end(); ++it) {
+        if (worn.value(it.key()) != it.value())
+            return {};
+    }
+    return parseArmorExtras(root);
+}
+
 WornData buildWorn(const QJsonObject& profile)
 {
     WornData result;
@@ -373,11 +472,16 @@ WornData buildWorn(const QJsonObject& profile)
         if (worn.armor) {
             const int serverSlot = slotIndex(worn.slot);
             const int slot = serverSlot >= 0 ? serverSlot : wornArmorSlot(worn.id);
-            if (slot >= 0 && result.armor[slot].isNull())
-                result.armor[slot] = wornArmorTexture(worn.id, slot == 2 ? 2 : 1);
+            if (slot >= 0 && result.armor[slot].isNull() && !result.armorModels[slot].isValid()) {
+                // Сначала модель из игры: у модов своя геометрия.
+                result.armorModels[slot] = wornArmorModel(worn.id);
+                if (!result.armorModels[slot].isValid())
+                    result.armor[slot] = wornArmorTexture(worn.id, slot == 2 ? 2 : 1);
+            }
         }
         result.pieces.append(piece);
     }
+    result.extras = wornExtras(profile);
     return result;
 }
 

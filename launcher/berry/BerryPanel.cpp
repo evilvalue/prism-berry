@@ -1206,10 +1206,16 @@ void Panel::refreshWorn()
 void Panel::applyWornArmor()
 {
     const QImage* pieces = m_worn.armor;
-    if (m_skinPreview)
+    if (m_skinPreview) {
         m_skinPreview->setArmor(pieces[0], pieces[1], pieces[2], pieces[3]);
-    if (m_skinPagePreview)
+        m_skinPreview->setArmorModels(m_worn.armorModels);
+        m_skinPreview->setArmorExtras(m_worn.extras);
+    }
+    if (m_skinPagePreview) {
         m_skinPagePreview->setArmor(pieces[0], pieces[1], pieces[2], pieces[3]);
+        m_skinPagePreview->setArmorModels(m_worn.armorModels);
+        m_skinPagePreview->setArmorExtras(m_worn.extras);
+    }
 }
 
 void Panel::rebuildWorn()

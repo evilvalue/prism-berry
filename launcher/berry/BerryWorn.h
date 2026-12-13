@@ -13,6 +13,8 @@
 #include <QString>
 #include <QVector>
 
+#include "berry/BerryArmorModel.h"
+
 namespace berry {
 
 /// Вещь, которую видно на персонаже на сервере.
@@ -39,6 +41,11 @@ struct WornData {
     QVector<WornPieceView> pieces;
     /// Текстуры модели брони: шлем, нагрудник, штаны, ботинки.
     QImage armor[4];
+    /// Модели брони из игры (config/berry-armor-models.json). Пустая модель
+    /// значит «показать по старой раскладке» из armor.
+    ArmorModel armorModels[4];
+    /// Чужие слои рендера из игры (рога шлема и такое прочее).
+    ArmorExtras extras;
 };
 
 /// Разбор ответа /profile: броня уже с подменой Cosmetic Armor, curios — тоже.
@@ -65,5 +72,8 @@ int wornArmorSlot(const QString& id);
 /// Текстура модели брони обычной раскладки (layer 1 или 2). Пустая картинка
 /// значит, что у мода своя модель и нарисовать её так нельзя.
 QImage wornArmorTexture(const QString& id, int layer);
+
+/// Модель брони вещи из выгрузки игры. Пустая — выгрузки нет.
+ArmorModel wornArmorModel(const QString& id);
 
 }  // namespace berry

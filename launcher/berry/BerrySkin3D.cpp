@@ -22,6 +22,9 @@ namespace berry {
 namespace {
 
 constexpr int ShadeSteps = 12;
+/// Насколько сдвинуть одежду вперёд по глубине: больше утолщения оверлея
+/// скина (0.5), чтобы броня перекрывала его, а не смешивалась с ним.
+constexpr qreal ArmorDepthBias = 0.6;
 constexpr qreal ShadeMin = 0.35;
 constexpr qreal ShadeMax = 1.0;
 
@@ -90,6 +93,23 @@ QImage tinted(const QImage& source, qreal factor)
     return image;
 }
 
+/// Игра показывает у шлема и голову, и её внешнюю оболочку — на ней бывают
+/// рога и накладки. Остальные части видны только по своему слоту.
+bool armorPartVisible(const QString& slot, const QString& name, bool visible)
+{
+    if (slot == QLatin1String("head"))
+        return name == QLatin1String("head") || name == QLatin1String("hat");
+    if (slot == QLatin1String("chest"))
+        return name == QLatin1String("body") || name == QLatin1String("right_arm") ||
+               name == QLatin1String("left_arm");
+    if (slot == QLatin1String("legs"))
+        return name == QLatin1String("body") || name == QLatin1String("right_leg") ||
+               name == QLatin1String("left_leg");
+    if (slot == QLatin1String("feet"))
+        return name == QLatin1String("right_leg") || name == QLatin1String("left_leg");
+    return visible;
+}
+
 int shadeBucket(qreal shade)
 {
     const qreal position = (qBound(ShadeMin, shade, ShadeMax) - ShadeMin) / (ShadeMax - ShadeMin);
@@ -139,6 +159,10 @@ QSize Skin3D::minimumSizeHint() const
 void Skin3D::setSkin(const QImage& skin)
 {
     m_skin = skin.isNull() ? QImage() : skin.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    // Старый формат 64x32: у него одна рука и одна нога на двоих и нет внешнего слоя.
+    m_legacySkin = !m_skin.isNull() && m_skin.height() * 2 <= m_skin.width();
+    if (m_legacySkin)
+        m_slim = false;
     rebuildShades();
     update();
 }
@@ -156,6 +180,29 @@ void Skin3D::setArmor(const QImage& head, const QImage& chest, const QImage& leg
     }
     if (!changed)
         return;
+    rebuildShades();
+    update();
+}
+
+void Skin3D::setArmorModels(const ArmorModel (&models)[4])
+{
+    bool changed = false;
+    for (int i = 0; i < 4; ++i) {
+        if (m_armorModels[i].key != models[i].key)
+            changed = true;
+        m_armorModels[i] = models[i];
+    }
+    if (!changed)
+        return;
+    rebuildShades();
+    update();
+}
+
+void Skin3D::setArmorExtras(const ArmorExtras& extras)
+{
+    if (m_extras.key == extras.key && m_extras.isValid() == extras.isValid())
+        return;
+    m_extras = extras;
     rebuildShades();
     update();
 }
@@ -192,9 +239,11 @@ void Skin3D::rebuildShades()
 {
     m_skinShades.clear();
     m_capeShades.clear();
+    m_extrasShades.clear();
     for (auto& shades : m_armorShades)
         shades.clear();
 
+    m_extrasShades.resize(m_extras.textures.size());
     for (int i = 0; i < ShadeSteps; ++i) {
         const qreal factor = ShadeMin + (ShadeMax - ShadeMin) * i / (ShadeSteps - 1);
         if (!m_skin.isNull())
@@ -202,9 +251,12 @@ void Skin3D::rebuildShades()
         if (!m_cape.isNull())
             m_capeShades.append(tinted(m_cape, factor));
         for (int part = 0; part < 4; ++part) {
-            if (!m_armor[part].isNull())
-                m_armorShades[part].append(tinted(m_armor[part], factor));
+            const QImage& image = m_armorModels[part].isValid() ? m_armorModels[part].texture : m_armor[part];
+            if (!image.isNull())
+                m_armorShades[part].append(tinted(image, factor));
         }
+        for (int texture = 0; texture < m_extras.textures.size(); ++texture)
+            m_extrasShades[texture].append(tinted(m_extras.textures.at(texture), factor));
     }
 }
 
@@ -274,9 +326,11 @@ void Skin3D::collectPart(QVector<Face>& faces, const QVector<QImage>& textures, 
         Face face;
         face.texture = textures.at(bucket);
         face.uv = QRectF(def.tu * texel, def.tv * texel, def.tw * texel, def.th * texel);
-        face.depth = (corners[0].z + corners[1].z + corners[2].z + corners[3].z) / 4.0 + inflate * 0.05;
-        for (const V3& corner : corners)
-            face.screen << QPointF(corner.x, -corner.y);
+        for (int i = 0; i < 4; ++i) {
+            face.screen[i] = QPointF(corners[i].x, -corners[i].y);
+            // Внешний слой скина чуть впереди: он должен лежать поверх тела.
+            face.z[i] = corners[i].z + inflate * 0.05;
+        }
         faces.append(face);
     }
 }
@@ -307,29 +361,47 @@ void Skin3D::collectModel(QVector<Face>& faces) const
 
     const qreal armWidth = m_slim ? 3.0 : 4.0;
     const qreal armCenter = m_slim ? 5.5 : 6.0;
-    const QPoint rightArm = m_slim ? QPoint(44, 16) : QPoint(40, 16);
-    const QPoint rightSleeve = m_slim ? QPoint(44, 32) : QPoint(40, 32);
-    const QPoint leftArm = m_slim ? QPoint(36, 48) : QPoint(32, 48);
-    const QPoint leftSleeve = m_slim ? QPoint(52, 48) : QPoint(48, 48);
+    // Руки и ноги лежат в текстуре по одному месту для обоих размеров:
+    // ширина руки меняется (4 или 3), а начало куска — нет.
+    const QPoint rightArm(40, 16);
+    const QPoint leftArm = m_legacySkin ? rightArm : QPoint(32, 48);
+    const QPoint rightSleeve(40, 32);
+    const QPoint leftSleeve = m_legacySkin ? rightSleeve : QPoint(48, 48);
 
     collectPart(faces, skin, armWidth, 12, 4, -armCenter, 18, 0, -5, 22, 0, armSwing, 0, -armOut, rightArm, 0);
-    collectPart(faces, skin, armWidth, 12, 4, -armCenter, 18, 0, -5, 22, 0, armSwing, 0, -armOut, rightSleeve, 0.25);
+    if (!m_legacySkin)
+        collectPart(faces, skin, armWidth, 12, 4, -armCenter, 18, 0, -5, 22, 0, armSwing, 0, -armOut, rightSleeve, 0.25);
     collectPart(faces, skin, armWidth, 12, 4, armCenter, 18, 0, 5, 22, 0, -armSwing, 0, armOut, leftArm, 0);
-    collectPart(faces, skin, armWidth, 12, 4, armCenter, 18, 0, 5, 22, 0, -armSwing, 0, armOut, leftSleeve, 0.25);
+    if (!m_legacySkin)
+        collectPart(faces, skin, armWidth, 12, 4, armCenter, 18, 0, 5, 22, 0, -armSwing, 0, armOut, leftSleeve, 0.25);
 
     collectPart(faces, skin, 8, 8, 8, 0, 28, 0, 0, 24, 0, headX, headY, headZ, { 0, 0 }, 0);
-    collectPart(faces, skin, 8, 8, 8, 0, 28, 0, 0, 24, 0, headX, headY, headZ, { 32, 0 }, 0.5);
+    // У старого скина 64x32 внешнего слоя головы нет вовсе.
+    if (!m_legacySkin)
+        collectPart(faces, skin, 8, 8, 8, 0, 28, 0, 0, 24, 0, headX, headY, headZ, { 32, 0 }, 0.5);
 
     collectPart(faces, skin, 4, 12, 4, -1.9, 6, 0, -1.9, 12, 0, 0, 0, -0.07, { 0, 16 }, 0);
-    collectPart(faces, skin, 4, 12, 4, -1.9, 6, 0, -1.9, 12, 0, 0, 0, -0.07, { 0, 32 }, 0.25);
-    collectPart(faces, skin, 4, 12, 4, 1.9, 6, 0, 1.9, 12, 0, 0, 0, 0.07, { 16, 48 }, 0);
-    collectPart(faces, skin, 4, 12, 4, 1.9, 6, 0, 1.9, 12, 0, 0, 0, 0.07, { 0, 48 }, 0.25);
+    if (!m_legacySkin)
+        collectPart(faces, skin, 4, 12, 4, -1.9, 6, 0, -1.9, 12, 0, 0, 0, -0.07, { 0, 32 }, 0.25);
+    collectPart(faces, skin, 4, 12, 4, 1.9, 6, 0, 1.9, 12, 0, 0, 0, 0.07,
+                m_legacySkin ? QPoint(0, 16) : QPoint(16, 48), 0);
+    if (!m_legacySkin)
+        collectPart(faces, skin, 4, 12, 4, 1.9, 6, 0, 1.9, 12, 0, 0, 0, 0.07, { 0, 48 }, 0.25);
+
+    // Броня из модов рисуется своей моделью, обычная — деталями скина.
+    const ArmorPose pose{ headX, headY, headZ, bodyX, armSwing, armOut };
+    for (int slot = 0; slot < 4; ++slot) {
+        if (m_armorModels[slot].isValid())
+            collectArmor(faces, m_armorModels[slot], m_armorShades[slot], pose);
+    }
+    // Рога шлема и прочие чужие слои: игра дорисовывает их сверх модели брони.
+    collectExtras(faces, pose);
 
     // Броня: те же детали модели, но по текстуре своей вещи и с утолщением
     // как в игре. Рисуем только те части, что надеты.
-    if (!m_armorShades[0].isEmpty())
+    if (!m_armorModels[0].isValid() && !m_armorShades[0].isEmpty())
         collectPart(faces, m_armorShades[0], 8, 8, 8, 0, 28, 0, 0, 24, 0, headX, headY, headZ, { 0, 0 }, 1.0);
-    if (!m_armorShades[1].isEmpty()) {
+    if (!m_armorModels[1].isValid() && !m_armorShades[1].isEmpty()) {
         collectPart(faces, m_armorShades[1], 8, 12, 4, 0, 18, 0, 0, 24, 0, bodyX, 0, 0, { 16, 16 }, 1.0);
         collectPart(faces, m_armorShades[1], armWidth, 12, 4, -armCenter, 18, 0, -5, 22, 0, armSwing, 0, -armOut,
                     rightArm, 1.0);
@@ -338,12 +410,12 @@ void Skin3D::collectModel(QVector<Face>& faces) const
         collectPart(faces, m_armorShades[1], armWidth, 12, 4, armCenter, 18, 0, 5, 22, 0, -armSwing, 0, armOut,
                     rightArm, 1.0);
     }
-    if (!m_armorShades[2].isEmpty()) {
+    if (!m_armorModels[2].isValid() && !m_armorShades[2].isEmpty()) {
         collectPart(faces, m_armorShades[2], 8, 12, 4, 0, 18, 0, 0, 24, 0, bodyX, 0, 0, { 16, 16 }, 0.5);
         collectPart(faces, m_armorShades[2], 4, 12, 4, -1.9, 6, 0, -1.9, 12, 0, 0, 0, -0.07, { 0, 16 }, 0.5);
         collectPart(faces, m_armorShades[2], 4, 12, 4, 1.9, 6, 0, 1.9, 12, 0, 0, 0, 0.07, { 0, 16 }, 0.5);
     }
-    if (!m_armorShades[3].isEmpty()) {
+    if (!m_armorModels[3].isValid() && !m_armorShades[3].isEmpty()) {
         collectPart(faces, m_armorShades[3], 4, 12, 4, -1.9, 6, 0, -1.9, 12, 0, 0, 0, -0.07, { 0, 16 }, 1.0);
         collectPart(faces, m_armorShades[3], 4, 12, 4, 1.9, 6, 0, 1.9, 12, 0, 0, 0, 0.07, { 0, 16 }, 1.0);
     }
@@ -352,14 +424,229 @@ void Skin3D::collectModel(QVector<Face>& faces) const
         collectPart(faces, m_capeShades, 10, 16, 1, 0, 16, -2.6, 0, 24, -2.6, 0, 0, 0, { 0, 0 }, 0);
 }
 
+void Skin3D::collectExtras(QVector<Face>& faces, const ArmorPose& pose) const
+{
+    if (!m_extras.isValid())
+        return;
+
+    // Точки опоры и повороты те же, что у частей скина: Y вверх, 0 на ступнях.
+    struct Joint {
+        const char* name;
+        qreal px, py, pz;
+        int kind;
+    };
+    const Joint joints[] = {
+        { "head", 0.0, 24.0, 0.0, 0 },       { "body", 0.0, 24.0, 0.0, 1 },
+        { "right_arm", -5.0, 22.0, 0.0, 2 },  { "left_arm", 5.0, 22.0, 0.0, 3 },
+        { "right_leg", -1.9, 12.0, 0.0, 4 },  { "left_leg", 1.9, 12.0, 0.0, 4 },
+    };
+
+    const V3 keyLight = normalized({ -0.40, 1.0, 0.75 });
+    const V3 fillLight = normalized({ 0.55, 0.55, 0.90 });
+
+    for (const Joint& joint : joints) {
+        const auto found = m_extras.joints.constFind(QLatin1String(joint.name));
+        if (found == m_extras.joints.constEnd())
+            continue;
+
+        qreal rx = 0.0, ry = 0.0, rz = 0.0;
+        switch (joint.kind) {
+        case 0:
+            rx = pose.headX;
+            ry = -pose.headY;
+            rz = -pose.headZ;
+            break;
+        case 1:
+            rx = pose.bodyX;
+            break;
+        case 2:
+            rx = pose.armSwing;
+            rz = pose.armOut;
+            break;
+        case 3:
+            rx = -pose.armSwing;
+            rz = -pose.armOut;
+            break;
+        default:
+            break;
+        }
+
+        for (const ArmorExtraQuad& quad : *found) {
+            const QVector<QImage>& shades = m_extrasShades.value(quad.texture);
+            if (shades.isEmpty())
+                continue;
+            const QImage& image = m_extras.textures.at(quad.texture);
+
+            V3 corners[4];
+            for (int i = 0; i < 4; ++i) {
+                // Оси модели в игре: Y вниз, -Z вперёд. Наши: Y вверх, +Z к зрителю.
+                V3 p{ quad.pos[i][0], 24.0 - quad.pos[i][1], -quad.pos[i][2] };
+                const V3 relative{ p.x - joint.px, p.y - joint.py, p.z - joint.pz };
+                const V3 rotated = rotatePart(relative, rx, ry, rz);
+                p = { rotated.x + joint.px, rotated.y + joint.py, rotated.z + joint.pz };
+                const V3 turned = rotateYaw({ p.x, p.y - 16.0, p.z }, m_yaw);
+                corners[i] = { turned.x, turned.y + 16.0, turned.z };
+            }
+
+            const V3 normal = normalized(cross(corners[1] - corners[0], corners[2] - corners[0]));
+            if (normal.z <= 0.001)
+                continue;
+
+            const qreal shade = 0.46 + 0.40 * qMax<qreal>(0.0, dot(normal, keyLight)) +
+                                0.18 * qMax<qreal>(0.0, dot(normal, fillLight));
+
+            Face face;
+            face.texture = shades.at(shadeBucket(shade));
+            for (int i = 0; i < 4; ++i) {
+                face.uvQuad << QPointF(quad.uv[i].x() * image.width(), quad.uv[i].y() * image.height());
+                face.screen[i] = QPointF(corners[i].x, -corners[i].y);
+                // Слой игры рисуется поверх брони.
+                face.z[i] = corners[i].z + ArmorDepthBias + 0.4;
+            }
+            faces.append(face);
+        }
+    }
+}
+
+void Skin3D::collectArmor(QVector<Face>& faces, const ArmorModel& model, const QVector<QImage>& textures,
+                          const ArmorPose& pose) const
+{
+    if (textures.isEmpty())
+        return;
+    const QMatrix4x4 base;
+    for (const ArmorNode& part : model.root.children) {
+        if (!armorPartVisible(model.slot, part.name, part.visible))
+            continue;
+        collectArmorNode(faces, part, base, textures, pose, true);
+    }
+}
+
+void Skin3D::collectArmorNode(QVector<Face>& faces, const ArmorNode& node, const QMatrix4x4& parent,
+                              const QVector<QImage>& textures, const ArmorPose& pose, bool joint) const
+{
+    if (!joint && !node.visible)
+        return;
+
+    // Как ModelPart: сначала сдвиг к своей точке опоры, затем повороты Z, Y, X.
+    QMatrix4x4 matrix = parent;
+    matrix.translate(qreal(node.x), qreal(node.y), qreal(node.z));
+
+    // Поза скина задана в наших осях; оси игры повёрнуты на 180° вокруг X.
+    qreal rx = node.rx, ry = node.ry, rz = node.rz;
+    if (joint && node.name == QLatin1String("head")) {
+        rx += pose.headX;
+        ry -= pose.headY;
+        rz -= pose.headZ;
+    } else if (joint && node.name == QLatin1String("body")) {
+        rx += pose.bodyX;
+    } else if (joint && node.name == QLatin1String("right_arm")) {
+        rx += pose.armSwing;
+        rz += pose.armOut;
+    } else if (joint && node.name == QLatin1String("left_arm")) {
+        rx -= pose.armSwing;
+        rz -= pose.armOut;
+    }
+    matrix.rotate(qRadiansToDegrees(rz), 0.0f, 0.0f, 1.0f);
+    matrix.rotate(qRadiansToDegrees(ry), 0.0f, 1.0f, 0.0f);
+    matrix.rotate(qRadiansToDegrees(rx), 1.0f, 0.0f, 0.0f);
+
+    const V3 keyLight = normalized({ -0.40, 1.0, 0.75 });
+    const V3 fillLight = normalized({ 0.55, 0.55, 0.90 });
+    for (const ArmorQuad& quad : node.quads) {
+        V3 corners[4];
+        for (int i = 0; i < 4; ++i) {
+            const QVector3D placed = matrix.map(QVector3D(quad.pos[i][0], quad.pos[i][1], quad.pos[i][2]));
+            // Оси модели в игре: Y вниз и -Z вперёд. Наши: Y вверх, +Z к зрителю.
+            const V3 point{ placed.x(), 24.0 - placed.y(), -placed.z() };
+            const V3 turned = rotateYaw({ point.x, point.y - 16.0, point.z }, m_yaw);
+            corners[i] = { turned.x, turned.y + 16.0, turned.z };
+        }
+
+        const V3 normal = normalized(cross(corners[1] - corners[0], corners[2] - corners[0]));
+        if (normal.z <= 0.001)
+            continue;
+
+        const qreal shade = 0.46 + 0.40 * qMax<qreal>(0.0, dot(normal, keyLight)) +
+                            0.18 * qMax<qreal>(0.0, dot(normal, fillLight));
+
+        Face face;
+        face.texture = textures.at(shadeBucket(shade));
+        for (int i = 0; i < 4; ++i) {
+            face.uvQuad << quad.uv[i];
+            face.screen[i] = QPointF(corners[i].x, -corners[i].y);
+            // Одежда всегда снаружи скина и его оверлея.
+            face.z[i] = corners[i].z + ArmorDepthBias;
+        }
+        faces.append(face);
+    }
+
+    for (const ArmorNode& child : node.children)
+        collectArmorNode(faces, child, matrix, textures, pose, false);
+}
+
+void Skin3D::fillTriangle(const QPointF* point, const qreal* z, const QPointF* uv, int a, int b, int c,
+                          const QImage& texture)
+{
+    if (texture.isNull() || m_canvas.isNull())
+        return;
+
+    const QPointF pa = point[a], pb = point[b], pc = point[c];
+    const qreal area = (pb.x() - pa.x()) * (pc.y() - pa.y()) - (pb.y() - pa.y()) * (pc.x() - pa.x());
+    if (qAbs(area) < 1e-6)
+        return;
+
+    int minX = int(qFloor(qMin(pa.x(), qMin(pb.x(), pc.x()))));
+    int maxX = int(qCeil(qMax(pa.x(), qMax(pb.x(), pc.x()))));
+    int minY = int(qFloor(qMin(pa.y(), qMin(pb.y(), pc.y()))));
+    int maxY = int(qCeil(qMax(pa.y(), qMax(pb.y(), pc.y()))));
+    minX = qMax(minX, 0);
+    minY = qMax(minY, 0);
+    maxX = qMin(maxX, m_canvas.width() - 1);
+    maxY = qMin(maxY, m_canvas.height() - 1);
+    if (minX > maxX || minY > maxY)
+        return;
+
+    const int texW = texture.width(), texH = texture.height();
+    const qreal invArea = 1.0 / area;
+
+    // Оставляем пиксель ближней грани: порядок отрисовки больше не важен.
+    for (int y = minY; y <= maxY; ++y) {
+        const qreal py = y + 0.5;
+        QRgb* canvas = reinterpret_cast<QRgb*>(m_canvas.scanLine(y));
+        for (int x = minX; x <= maxX; ++x) {
+            const qreal px = x + 0.5;
+            const qreal w0 = ((pb.y() - pc.y()) * (px - pc.x()) + (pc.x() - pb.x()) * (py - pc.y())) * invArea;
+            const qreal w1 = ((pc.y() - pa.y()) * (px - pc.x()) + (pa.x() - pc.x()) * (py - pc.y())) * invArea;
+            const qreal w2 = 1.0 - w0 - w1;
+            if (w0 < 0.0 || w1 < 0.0 || w2 < 0.0)
+                continue;
+
+            const int index = y * m_canvas.width() + x;
+            const qreal depth = w0 * z[a] + w1 * z[b] + w2 * z[c];
+            if (depth <= m_depth.at(index))
+                continue;
+
+            const qreal u = w0 * uv[a].x() + w1 * uv[b].x() + w2 * uv[c].x();
+            const qreal v = w0 * uv[a].y() + w1 * uv[b].y() + w2 * uv[c].y();
+            const int tx = qBound(0, int(u), texW - 1);
+            const int ty = qBound(0, int(v), texH - 1);
+            const QRgb pixel = reinterpret_cast<const QRgb*>(texture.constScanLine(ty))[tx];
+            // Дырка в текстуре (проём шлема, вырез) не перекрывает то, что за ней.
+            if (qAlpha(pixel) < 10)
+                continue;
+
+            m_depth[index] = float(depth);
+            canvas[x] = pixel;
+        }
+    }
+}
+
 void Skin3D::drawModel(QPainter& painter)
 {
     QVector<Face> faces;
     collectModel(faces);
     if (faces.isEmpty())
         return;
-
-    std::sort(faces.begin(), faces.end(), [](const Face& a, const Face& b) { return a.depth < b.depth; });
 
     QRectF bounds;
     bool first = true;
@@ -384,26 +671,40 @@ void Skin3D::drawModel(QPainter& painter)
     const QPointF origin(width() / 2.0 - bounds.center().x() * scale,
                          height() / 2.0 - bounds.center().y() * scale);
 
-    painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
-    painter.setRenderHint(QPainter::Antialiasing, false);
-    painter.setPen(Qt::NoPen);
-
-    QPolygonF source;
-    source << QPointF(0, 0) << QPointF(1, 0) << QPointF(1, 1) << QPointF(0, 1);
+    if (m_canvas.size() != QSize(width(), height())) {
+        m_canvas = QImage(width(), height(), QImage::Format_ARGB32_Premultiplied);
+        m_depth.resize(width() * height());
+    }
+    if (m_canvas.isNull())
+        return;
+    m_canvas.fill(Qt::transparent);
+    std::fill(m_depth.begin(), m_depth.end(), -1e9f);
 
     for (const Face& face : faces) {
-        QPolygonF target;
-        for (const QPointF& point : face.screen)
-            target << origin + point * scale;
+        QPointF point[4];
+        qreal z[4];
+        for (int i = 0; i < 4; ++i) {
+            point[i] = origin + face.screen[i] * scale;
+            z[i] = face.z[i];
+        }
 
-        QTransform transform;
-        if (!QTransform::quadToQuad(source, target, transform))
-            continue;
+        QPointF uv[4];
+        if (face.uvQuad.size() == 4) {
+            // У модели мода своя раскладка: каждой вершине свой кусок текстуры.
+            for (int i = 0; i < 4; ++i)
+                uv[i] = face.uvQuad[i];
+        } else {
+            uv[0] = face.uv.topLeft();
+            uv[1] = face.uv.topRight();
+            uv[2] = face.uv.bottomRight();
+            uv[3] = face.uv.bottomLeft();
+        }
 
-        painter.setTransform(transform);
-        painter.drawImage(QRectF(0, 0, 1, 1), face.texture, face.uv);
-        painter.resetTransform();
+        fillTriangle(point, z, uv, 0, 1, 2, face.texture);
+        fillTriangle(point, z, uv, 0, 2, 3, face.texture);
     }
+
+    painter.drawImage(0, 0, m_canvas);
 }
 
 void Skin3D::paintEvent(QPaintEvent* event)

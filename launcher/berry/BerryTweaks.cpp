@@ -1312,6 +1312,11 @@ QStringList Tweaks::removeForeignMods(const QStringList& shippedJars)
         keepPrefixes.append(mod.prefixes);
     }
 
+    // berry-worn is installed as a helper, not listed in the server pack or
+    // berry-clients.json. It exports Minecraft's baked armor models for the
+    // launcher and must stay in mods/ across the foreign-mod cleanup.
+    keepPrefixes.append(QStringLiteral("berryworn"));
+
     QStringList removed;
     for (const QString& name : jarsIn(dir)) {
         bool keep = false;
