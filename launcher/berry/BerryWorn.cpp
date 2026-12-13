@@ -57,6 +57,20 @@ QStringList assetJars()
     return cached;
 }
 
+/// Слот из ответа сервера (head/chest/legs/feet) — он точнее, чем разбор id.
+int slotIndex(const QString& slot)
+{
+    if (slot == QLatin1String("head"))
+        return 0;
+    if (slot == QLatin1String("chest"))
+        return 1;
+    if (slot == QLatin1String("legs"))
+        return 2;
+    if (slot == QLatin1String("feet"))
+        return 3;
+    return -1;
+}
+
 QByteArray readAsset(const QString& jar, const QString& path)
 {
     MMCZip::ArchiveReader reader(jar);
@@ -233,11 +247,17 @@ QImage wornArmorTexture(const QString& id, int layer)
     QString path = colon > 0 ? id.mid(colon + 1) : id;
 
     QStringList bases{ path };
-    static const QStringList suffixes{ QStringLiteral("_helmet"), QStringLiteral("_head"),
-                                       QStringLiteral("_chestplate"), QStringLiteral("_chest"),
-                                       QStringLiteral("_leggings"), QStringLiteral("_legs"),
-                                       QStringLiteral("_pants"), QStringLiteral("_boots"),
-                                       QStringLiteral("_feet"), QStringLiteral("_shoes") };
+    // Моды называют части по-разному: iron_plate_armor_head, miku_helmet,
+    // beach_hat. Все эти хвосты не входят в имя текстуры.
+    static const QStringList suffixes{
+        QStringLiteral("_helmet"),   QStringLiteral("_head"),     QStringLiteral("_chestplate"),
+        QStringLiteral("_chest"),    QStringLiteral("_leggings"), QStringLiteral("_legs"),
+        QStringLiteral("_pants"),    QStringLiteral("_boots"),    QStringLiteral("_feet"),
+        QStringLiteral("_shoes"),    QStringLiteral("_helm"),     QStringLiteral("_hat"),
+        QStringLiteral("_hood"),     QStringLiteral("_cap"),      QStringLiteral("_crown"),
+        QStringLiteral("_mask"),     QStringLiteral("_visor"),    QStringLiteral("_goggles"),
+        QStringLiteral("_headgear"), QStringLiteral("_armor"),    QStringLiteral("_piece"),
+    };
     for (const QString& suffix : suffixes) {
         if (path.endsWith(suffix)) {
             bases << path.left(path.size() - suffix.size());
@@ -246,18 +266,26 @@ QImage wornArmorTexture(const QString& id, int layer)
     }
 
     for (const QString& base : bases) {
-        for (const QString& name : { QStringLiteral("%1_layer_%2").arg(base).arg(layer),
-                                     QStringLiteral("%1_armor_layer_%2").arg(base).arg(layer) }) {
-            for (const QString& folder : { QStringLiteral("models/armor"), QStringLiteral("armor") }) {
+        const QStringList names{
+            QStringLiteral("%1_layer_%2").arg(base).arg(layer),
+            QStringLiteral("%1_armor_layer_%2").arg(base).arg(layer),
+        };
+        for (const QString& name : names) {
+            for (const QString& folder : { QStringLiteral("models/armor"), QStringLiteral("armor"),
+                                           QStringLiteral("entity/equipment/humanoid") }) {
                 const QByteArray data =
                     readAssetByNamespace(ns, QStringLiteral("assets/%1/textures/%2/%3.png").arg(ns, folder, name));
                 if (data.isEmpty())
                     continue;
-                const QImage image = QImage::fromData(data);
-                // 64x32 (или другое кратное) — обычная раскладка брони; широкие
-                // картинки вроде 64x64 — это уже своя модель мода.
-                if (!image.isNull() && image.width() == image.height() * 2)
-                    return image;
+                QImage image = QImage::fromData(data);
+                if (image.isNull())
+                    continue;
+                // Модель ждёт раскладку 64x32 по пикселям: картинку другого
+                // размера (например, 128x64) приводим к ней, иначе UV попадут
+                // в чужой кусок и броня выйдет мусором.
+                if (image.width() != 64 || image.height() != 32)
+                    image = image.scaled(64, 32, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                return image;
             }
         }
     }
@@ -307,7 +335,8 @@ WornData buildWorn(const QJsonObject& profile)
         piece.name = wornItemName(worn.id);
         piece.icon = wornItemImage(worn.id);
         if (worn.armor) {
-            const int slot = wornArmorSlot(worn.id);
+            const int serverSlot = slotIndex(worn.slot);
+            const int slot = serverSlot >= 0 ? serverSlot : wornArmorSlot(worn.id);
             if (slot >= 0 && result.armor[slot].isNull())
                 result.armor[slot] = wornArmorTexture(worn.id, slot == 2 ? 2 : 1);
         }
