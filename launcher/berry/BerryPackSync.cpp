@@ -449,6 +449,20 @@ PackSync::Plan PackSync::buildPlan(const QString& root, const QHash<QString, Ent
             continue;
         }
 
+        // Minecraft's own settings files. The pack ships them for a fresh
+        // install, but a game folder that already has a world must never get
+        // them written again: the pack's copy has no key bindings, and the game
+        // then saved a full file with every control back to default. Skip them
+        // whether or not the file exists.
+        static const QStringList gameSettings{
+            QStringLiteral("options.txt"), QStringLiteral("optionsof.txt"),
+            QStringLiteral("optionsshaders.txt"), QStringLiteral("keybindings.txt"),
+        };
+        if (gameSettings.contains(it.key().toLower())) {
+            plan.satisfied.append(it.key());
+            continue;
+        }
+
         const QString path = QDir(root).filePath(it.key());
         if (isPlayerOwnedPath(it.key()) && QFileInfo::exists(path)) {
             const QByteArray local = hashFile(path, it->hashFormat);
