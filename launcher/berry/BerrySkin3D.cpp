@@ -60,16 +60,16 @@ V3 normalized(const V3& v)
 
 V3 rotatePart(const V3& p, qreal rx, qreal ry, qreal rz)
 {
-    // ModelPart order: Z, then Y, then X.
+    // ModelPart order: X, then Y, then Z (matrix Rz * Ry * Rx).
     const qreal cx = qCos(rx), sx = qSin(rx);
     const qreal cy = qCos(ry), sy = qSin(ry);
     const qreal cz = qCos(rz), sz = qSin(rz);
 
-    const qreal x1 = p.x * cy + p.z * sy;
-    const qreal z1 = -p.x * sy + p.z * cy;
-    const qreal y2 = p.y * cx - z1 * sx;
-    const qreal z2 = p.y * sx + z1 * cx;
-    return { x1 * cz - y2 * sz, x1 * sz + y2 * cz, z2 };
+    const qreal y1 = p.y * cx - p.z * sx;
+    const qreal z1 = p.y * sx + p.z * cx;
+    const qreal x2 = p.x * cy + z1 * sy;
+    const qreal z2 = -p.x * sy + z1 * cy;
+    return { x2 * cz - y1 * sz, x2 * sz + y1 * cz, z2 };
 }
 
 V3 rotateYaw(const V3& p, qreal degrees)
@@ -438,7 +438,7 @@ void Skin3D::collectExtras(QVector<Face>& faces, const ArmorPose& pose) const
     const Joint joints[] = {
         { "head", 0.0, 24.0, 0.0, 0 },       { "body", 0.0, 24.0, 0.0, 1 },
         { "right_arm", -5.0, 22.0, 0.0, 2 },  { "left_arm", 5.0, 22.0, 0.0, 3 },
-        { "right_leg", -1.9, 12.0, 0.0, 4 },  { "left_leg", 1.9, 12.0, 0.0, 4 },
+        { "right_leg", -1.9, 12.0, 0.0, 4 },  { "left_leg", 1.9, 12.0, 0.0, 5 },
     };
 
     const V3 keyLight = normalized({ -0.40, 1.0, 0.75 });
@@ -453,19 +453,26 @@ void Skin3D::collectExtras(QVector<Face>& faces, const ArmorPose& pose) const
         switch (joint.kind) {
         case 0:
             rx = pose.headX;
-            ry = -pose.headY;
-            rz = -pose.headZ;
+            ry = pose.headY;
+            rz = pose.headZ;
             break;
         case 1:
             rx = pose.bodyX;
             break;
         case 2:
             rx = pose.armSwing;
-            rz = pose.armOut;
+            rz = -pose.armOut;
             break;
         case 3:
             rx = -pose.armSwing;
-            rz = -pose.armOut;
+            rz = pose.armOut;
+            break;
+        case 4:
+            // Ноги скина чуть развёрнуты: правую слой должен повторять так же.
+            rz = -0.07;
+            break;
+        case 5:
+            rz = 0.07;
             break;
         default:
             break;
@@ -545,6 +552,11 @@ void Skin3D::collectArmorNode(QVector<Face>& faces, const ArmorNode& node, const
     } else if (joint && node.name == QLatin1String("left_arm")) {
         rx -= pose.armSwing;
         rz -= pose.armOut;
+    } else if (joint && node.name == QLatin1String("right_leg")) {
+        // Оси игры повёрнуты: наклон ног скина (-0.07) здесь с обратным знаком.
+        rz += 0.07;
+    } else if (joint && node.name == QLatin1String("left_leg")) {
+        rz -= 0.07;
     }
     matrix.rotate(qRadiansToDegrees(rz), 0.0f, 0.0f, 1.0f);
     matrix.rotate(qRadiansToDegrees(ry), 0.0f, 1.0f, 0.0f);

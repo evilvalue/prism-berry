@@ -109,7 +109,9 @@ QHash<QString, QString> armorExtrasWorn(const QJsonObject& root)
 ArmorExtras parseArmorExtras(const QJsonObject& root)
 {
     ArmorExtras extras;
-    if (root.value(QLatin1String("format")).toInt() != 1)
+    // format 2 — вершины в пикселях модели (раньше игра писала доли блока,
+    // и слои выходили в 16 раз меньше). Старый формат не читаем.
+    if (root.value(QLatin1String("format")).toInt() != 2)
         return extras;
 
     for (const QJsonValue& value : root.value(QLatin1String("textures")).toArray()) {
